@@ -156,7 +156,8 @@
     </section>
     <section id="auth" role="tabpanel" aria-labelledby="tab-auth" tabindex="0" hidden>
       <div class="toolbar">
-        <label class="search-field">搜索认证<span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"></use></svg><input id="auth-search" type="search" placeholder="文件名、提供商或模型"></span></label>
+        <label class="search-field">搜索认证<span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"></use></svg><input id="auth-search" type="search" placeholder="文件名、认证 ID 或模型" maxlength="256"></span></label>
+        <label>提供商<select id="auth-provider"><option value="">全部提供商</option></select></label>
         <label>调度状态<select id="auth-filter"><option value="">全部</option><option value="pending">待检测</option><option value="normal">正常</option><option value="isolated">隔离</option><option value="disabled">停用</option><option value="cooling">宿主冷却</option></select></label>
         <div class="layout-switch" role="group" aria-label="认证布局">
           <button type="button" class="icon-button" data-layout="cards" aria-label="卡片视图" title="卡片视图" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-grid"></use></svg></button>
@@ -164,15 +165,8 @@
         </div>
       </div>
       <div class="collection-tools">
-        <label class="check-label"><input type="checkbox" id="select-visible" aria-label="选择筛选结果">选择筛选结果</label>
+        <label class="selection-check"><input type="checkbox" id="select-visible"><span class="selection-box" aria-hidden="true"><svg class="icon"><use href="#icon-unlock"></use></svg></span>选择本页</label>
         <p id="auth-count" role="status"></p>
-      </div>
-      <div class="batch-actions panel" id="batch-actions" hidden>
-        <b id="selected-count" role="status"></b>
-        <button type="button" id="batch-on">启用检测</button>
-        <button type="button" id="batch-off">关闭检测</button>
-        <button type="button" id="batch-check">发起检测</button>
-        <button type="button" class="ghost" id="clear-selection">取消选择</button>
       </div>
       <div id="auth-cards" class="auth-grid"></div>
       <div id="auth-table" class="table-wrap" role="region" aria-label="认证列表" tabindex="0" hidden><table>
@@ -180,6 +174,12 @@
         <tbody id="auth-rows"></tbody>
       </table></div>
       <div id="auth-empty" hidden></div>
+      <div class="pagination" role="group" aria-label="认证分页">
+        <label>每页<select id="auth-page-size"><option>10</option><option selected>20</option><option>50</option><option>100</option></select></label>
+        <button type="button" id="auth-previous">上一页</button>
+        <span id="auth-page-number" aria-live="polite"></span>
+        <button type="button" id="auth-next">下一页</button>
+      </div>
     </section>
     <section id="settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
       <form id="settings-form">
@@ -195,7 +195,7 @@
     </section>
     <section id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden>
       <div class="toolbar">
-        <label class="search-field">搜索记录<span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"></use></svg><input id="history-search" type="search" placeholder="认证、模型或处理结果"></span></label>
+        <label class="search-field">搜索记录<span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"></use></svg><input id="history-search" type="search" placeholder="认证、模型或处理结果" maxlength="256"></span></label>
         <label>检测结果<select id="history-filter"><option value="">全部</option><option value="match">一致</option><option value="mismatch">不一致</option><option value="transient">失败</option><option value="inconclusive">证据不足</option><option value="unsupported">不支持</option><option value="cancelled">已取消</option></select></label>
       </div>
       <p class="collection-tools" id="history-count" role="status"></p>
@@ -204,9 +204,29 @@
         <tbody id="history-rows"></tbody>
       </table></div>
       <div id="history-empty" hidden></div>
+      <div class="pagination" role="group" aria-label="检测记录分页">
+        <label>每页<select id="history-page-size"><option>10</option><option selected>20</option><option>50</option><option>100</option></select></label>
+        <button type="button" id="history-previous">上一页</button>
+        <span id="history-page-number" aria-live="polite"></span>
+        <button type="button" id="history-next">下一页</button>
+      </div>
     </section>
   </div>
 </main>
+<div class="batch-actions" id="batch-actions" role="toolbar" aria-label="认证批量操作" hidden>
+  <div class="batch-group">
+    <b id="selected-count" role="status"></b>
+    <button type="button" id="batch-page">选择本页</button>
+    <button type="button" id="batch-filtered">选择筛选结果</button>
+    <button type="button" class="ghost" id="batch-invert">反选本页</button>
+    <button type="button" class="ghost" id="clear-selection">取消选择</button>
+  </div>
+  <div class="batch-group">
+    <button type="button" class="primary" id="batch-on">启用检测</button>
+    <button type="button" id="batch-off">关闭检测</button>
+    <button type="button" id="batch-check">发起检测</button>
+  </div>
+</div>
 <div id="detection-tooltip" class="detection-tooltip" role="tooltip" hidden></div>
 <dialog id="details-dialog" aria-labelledby="details-name">
   <h2 id="details-name"></h2>

@@ -89,12 +89,23 @@ try {
       const tooltip = document.getElementById('detection-tooltip');
       const anchor = document.querySelector(${JSON.stringify(selector)});
       const { left, right, top, bottom } = tooltip.getBoundingClientRect();
+      const style = getComputedStyle(anchor);
       return !tooltip.hidden && tooltip.textContent === anchor.getAttribute('aria-label')
         && /\\d{1,2}:\\d{2}:\\d{2}/.test(tooltip.textContent)
+        && style.outlineStyle === 'solid' && style.outlineOffset === '1px'
         && left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
     })()`));
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
     await until(() => evaluate('document.getElementById("detection-tooltip").hidden'));
+  }
+  async function useSingleItemPages(kind) {
+    await evaluate(`(() => {
+      const size = document.getElementById('${kind}-page-size');
+      size.add(new Option('1'));
+      size.value = '1';
+      size.dispatchEvent(new Event('change'));
+    })()`);
+    await until(() => evaluate(`!document.getElementById('${kind}-next').disabled`));
   }
   const emulateTheme = value => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
   await emulateTheme('light');
@@ -189,6 +200,8 @@ try {
   assert(await evaluate('document.getElementById("save-settings").disabled'));
   await evaluate('document.querySelector("[data-tab=auth]").click()');
   assert.equal(await evaluate('document.querySelectorAll("#auth-cards article").length'), 2);
+  await until(() => evaluate('document.querySelector("#auth-provider option[value=kimi]") !== null && cooldownDeadlines instanceof Map'));
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("#auth-cards .detection-square.failed")).backgroundColor'), 'rgb(250, 204, 21)');
   assert(await evaluate('document.querySelector("#auth-cards article").textContent.includes("预期 / 识别模型")'));
   assert.equal(await evaluate('document.querySelector("#auth-cards article .badge.pending")?.textContent'), '待检测');
   const failedSquares = await evaluate('document.querySelectorAll("#auth-cards .detection-squares .failed").length');
@@ -201,9 +214,38 @@ try {
     search.value = 'no-matching-credential';
     search.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
-  assert(await evaluate('!document.getElementById("auth-empty").hidden'));
+  await until(() => evaluate('!document.getElementById("auth-empty").hidden'));
   await evaluate('document.querySelector("#auth-empty button").click()');
-  assert.equal(await evaluate('document.querySelectorAll("#auth-cards article").length'), 2);
+  await until(() => evaluate('document.querySelectorAll("#auth-cards article").length === 2'));
+  await evaluate(`(() => {
+    const provider = document.getElementById('auth-provider');
+    provider.add(new Option('missing', 'missing'));
+    provider.value = 'missing';
+    provider.dispatchEvent(new Event('change'));
+  })()`);
+  await until(() => evaluate('!document.getElementById("auth-empty").hidden'));
+  await evaluate('document.querySelector("#auth-empty button").click()');
+  await until(() => evaluate('document.querySelectorAll("#auth-cards article").length === 2 && !document.getElementById("auth-provider").value'));
+  await useSingleItemPages('auth');
+  const firstAuth = await evaluate('document.querySelector("#auth-cards article").dataset.auth');
+  assert.equal(await evaluate('document.querySelectorAll("#auth-cards article").length'), 1);
+  await evaluate('document.querySelector("#auth-cards input[type=checkbox]").click()');
+  assert.equal(await evaluate('getComputedStyle(document.getElementById("batch-actions")).position'), 'fixed');
+  await evaluate('document.getElementById("auth-next").click()');
+  await until(() => evaluate('document.getElementById("auth-page-number").textContent === "第 2 / 2 页"'));
+  assert.notEqual(await evaluate('document.querySelector("#auth-cards article").dataset.auth'), firstAuth);
+  assert.equal(await evaluate('document.getElementById("selected-count").textContent'), '已选 1 项');
+  await evaluate('document.getElementById("batch-filtered").click()');
+  assert.equal(await evaluate('document.getElementById("selected-count").textContent'), '已选 2 项');
+  await evaluate('document.getElementById("batch-invert").click()');
+  assert.equal(await evaluate('document.getElementById("selected-count").textContent'), '已选 1 项');
+  await evaluate(`(() => {
+    document.getElementById('clear-selection').click();
+    const size = document.getElementById('auth-page-size');
+    size.value = '20';
+    size.dispatchEvent(new Event('change'));
+  })()`);
+  await until(() => evaluate('document.querySelectorAll("#auth-cards article").length === 2'));
   await evaluate('document.querySelector("#auth-cards input[type=checkbox]").click()');
   assert(await evaluate('!document.getElementById("batch-actions").hidden && document.getElementById("selected-count").textContent === "已选 1 项"'));
   await evaluate('document.getElementById("batch-check").click()');
@@ -241,6 +283,12 @@ try {
     const table = document.querySelector('#auth .table-wrap');
     return document.documentElement.scrollWidth === 375 && table.scrollWidth > table.clientWidth;
   })()`));
+  await evaluate('document.querySelector("#auth-rows .selection-check").click()');
+  assert.equal(await evaluate(`(() => {
+    const rect = document.getElementById('batch-actions').getBoundingClientRect();
+    return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+  })()`), true);
+  await evaluate('document.getElementById("clear-selection").click()');
   await checkDetectionTooltip('#auth-rows .detection-square');
   await evaluate('document.querySelector("#auth-rows [data-control=settings]").click()');
   assert.equal(await evaluate('document.activeElement.name'), 'enabled');
@@ -266,6 +314,11 @@ try {
   assert(await evaluate('document.getElementById("history-rows").textContent.includes("证据不足")'));
   assert.equal(await evaluate('document.querySelector("#history thead th:nth-child(7)").textContent'), '概率');
   assert.equal(await evaluate('document.querySelector("#history-rows tr").cells[6].textContent'), '—');
+  await useSingleItemPages('history');
+  assert.equal(await evaluate('document.querySelectorAll("#history-rows tr").length'), 1);
+  await evaluate('document.getElementById("history-next").click()');
+  await until(() => evaluate('document.getElementById("history-page-number").textContent.startsWith("第 2 /")'));
+  assert.equal(await evaluate('document.querySelectorAll("#history-rows tr").length'), 1);
   assert(await evaluate('localStorage.length === 0 && sessionStorage.length === 0'));
   // Use a same-origin host page for the parent. The plugin's policy blocks nested frames.
   await send('Page.navigate', { url: new URL('/healthz', pluginURL).href });
