@@ -42,7 +42,11 @@ func (o *Observer) Pick(req pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 
 func (o *Observer) AfterAuth(r pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
 	id := stringMeta(r.Metadata, "selected_auth_id")
-	if !o.Host.ownProbe(r.Metadata, r.Headers) && !o.Guard.Begin(r.RequestID, id, correlation("selection", stringMeta(r.Metadata, "selection_id"), id), correlation("trace", r.TraceID, id)) {
+	if o.Host.ownProbe(r.Metadata, r.Headers) {
+		return pluginapi.RequestInterceptResponse{}
+	}
+	o.Guard.SyncSelectedAuth(id, stringMeta(r.Metadata, "selected_auth_index"))
+	if !o.Guard.Begin(r.RequestID, id, correlation("selection", stringMeta(r.Metadata, "selection_id"), id), correlation("trace", r.TraceID, id)) {
 		return pluginapi.RequestInterceptResponse{
 			Terminate: true, TerminateScope: "credential", StatusCode: http.StatusServiceUnavailable,
 			ResponseHeaders: http.Header{"Content-Type": []string{"application/json"}},

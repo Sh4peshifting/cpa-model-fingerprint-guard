@@ -14,6 +14,15 @@ type testHost struct {
 
 func (h *testHost) List(context.Context) ([]Auth, error) { return slices.Clone(h.auths), nil }
 
+func (h *testHost) LookupAuth(_ context.Context, id, index string) (Auth, error) {
+	for _, a := range h.auths {
+		if a.ID == id && index == id {
+			return a, nil
+		}
+	}
+	return Auth{}, ErrUnknownAuth
+}
+
 type testDetector struct {
 	result Result
 	start  chan Probe
@@ -60,6 +69,50 @@ func nextProbe(t *testing.T, d *testDetector) Probe {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected a probe")
 		return Probe{}
+	}
+}
+
+func TestInventoryUpdatesWithoutRunningIdleScan(t *testing.T) {
+	g, h, _, now := setupGuard(t, Match)
+	scan := now.Add(time.Hour)
+	g.nextScan = scan
+	h.auths = []Auth{
+		{ID: "a", Name: "a.json", Provider: "p", Disabled: true, Version: "v2"},
+		{ID: "c", Name: "c.json", Provider: "p", Probeable: true, Version: "v1"},
+	}
+	*now = now.Add(time.Second)
+	g.step()
+	v := g.View()
+	if len(v.Auths) != 2 || v.Auths[0].ID != "a" || !v.Auths[0].Disabled ||
+		v.Auths[0].Auth.Version != "v2" || v.Auths[1].ID != "c" {
+		t.Fatalf("inventory after replacement, disable, delete and add: %+v", v.Auths)
+	}
+	h.auths[0].Disabled = false
+	*now = now.Add(time.Minute)
+	g.step()
+	v = g.View()
+	if v.Auths[0].Disabled || v.Auths[1].Pending != "" || v.Auths[1].Running || !g.nextScan.Equal(scan) {
+		t.Fatalf("inventory refresh changed the idle scan: %+v", v.Auths)
+	}
+}
+
+func TestFirstFailureAfterAddOrEnableIsObservedBeforeNextPoll(t *testing.T) {
+	for _, id := range []string{"a", "new"} {
+		t.Run(id, func(t *testing.T) {
+			g, h, _, now := setupGuard(t, Match)
+			h.auths[0].Disabled = true
+			g.reconcile(*now, h.auths)
+			h.auths[0].Disabled = false
+			h.auths = append(h.auths, Auth{ID: "new", Name: "new.json", Provider: "p", Probeable: true, Version: "v1"})
+			g.SyncSelectedAuth(id, id)
+			if !g.Begin("request", id) {
+				t.Fatal("first request was unexpectedly blocked")
+			}
+			g.Observe("request", id, "fixture", 503, "", "")
+			if !g.Isolated(id) {
+				t.Fatal("first incident was lost before inventory poll")
+			}
+		})
 	}
 }
 

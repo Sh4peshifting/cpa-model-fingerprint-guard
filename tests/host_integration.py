@@ -139,7 +139,13 @@ def run_access_proxy(origin_port):
     """Require a browser session cookie before forwarding the login request."""
     class AccessProxy(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == API + "/state":
+            self.forward()
+
+        def do_POST(self):
+            self.forward()
+
+        def forward(self):
+            if self.path == API + "/state" or self.path.startswith("/v0/management/auth-files?"):
                 cookie = SimpleCookie(self.headers.get("Cookie", "")).get("CF_Authorization")
                 if not cookie or cookie.value != "fixture-access-session":
                     self.send_response(302)
@@ -148,8 +154,9 @@ def run_access_proxy(origin_port):
                     return
             connection = HTTPConnection("127.0.0.1", origin_port, timeout=8)
             try:
-                headers = {"Authorization": self.headers["Authorization"]} if "Authorization" in self.headers else {}
-                connection.request("GET", self.path, headers=headers)
+                headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0))) if self.command == "POST" else None
+                connection.request(self.command, self.path, body=body, headers=headers)
                 response = connection.getresponse()
                 body = response.read()
                 self.send_response(response.status)
@@ -276,7 +283,7 @@ plugins:
           idle: false
           model: {MODEL}
           expected: {MODEL}
-        scan_seconds: 1
+        scan_seconds: 3600
         parallel_challenges: true
         retry_seconds: 30
         jitter_seconds: 0
@@ -287,6 +294,17 @@ plugins:
         a, b = auths["fixture-a.json"]["id"], auths["fixture-b.json"]["id"]
         assert all(x["probeable"] for x in auths.values()), initial
         assert request(base, API + "/state", key=None)[0] in {401, 403}
+        assert request(base, API + "/state", "POST", {}, key=None)[0] in {401, 403}
+        assert request(base, API + "/state", "POST", {"auth": {"page_size": 101}})[0] == 400
+        code, body = request(base, API + "/state", "POST", {
+            "auth": {"page": 2, "page_size": 1, "provider": "kimi"},
+            "history": {"page_size": 1}, "selected_ids": [a, b, "missing-auth"],
+        })
+        assert code == 200, body
+        paged = json.loads(body)
+        assert [auth["id"] for auth in paged["auths"]] == [b], paged
+        assert paged["auth_page"]["pages"] == 2 and paged["auth_page"]["matching_ids"] == [a, b], paged
+        assert paged["valid_selected_ids"] == [a, b] and paged["overview"]["total"] == 2, paged
         assert request(base, API + "/action", "POST", {"action": "isolate", "ids": [a]}, key="wrong")[0] in {401, 403}
         page_status, page = request(base, RESOURCE + "/index.html", key=None)
         assert page_status == 200 and "模型指纹守卫".encode() in page, (page_status, page[:100])
@@ -332,6 +350,10 @@ plugins:
         assert len(Upstream.calls) == 3 and all(auth == "Bearer fixture-upstream-a" and model == "k3" and probe
                                                for auth, model, probe in Upstream.calls), Upstream.calls
 
+        code, body = request(base, API + "/action", "POST", {"action": "check", "ids": [a]})
+        assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
+        wait_for(lambda: len(get_state(base)["history"]) >= 2)
+
         Upstream.failures.add("Bearer fixture-upstream-a")
         call_business(base)
         isolated = wait_for(lambda: next((s for s in [get_state(base)] if s and any(
@@ -350,6 +372,14 @@ plugins:
         cooling = wait_for(pending_during_cooldown)
         assert cooling["pending"] == "error" and not cooling["running"] and cooling["retries"] == 0, cooling
         assert not any(auth == "Bearer fixture-upstream-a" and probe for auth, _, probe in Upstream.calls[call_count:])
+        code, raw = request(base, "/v0/management/auth-files?page=1&page_size=300")
+        assert code == 200, raw
+        native_cooling = [x["id"] for x in json.loads(raw)["files"]
+                          if any(r["remaining_seconds"] > 0 for r in x["cooldowns"])]
+        code, raw = request(base, API + "/state", "POST", {
+            "auth": {"status": "cooling"}, "native_cooling_ids": native_cooling,
+        })
+        assert code == 200 and set(x["id"] for x in json.loads(raw)["auths"]) == set(native_cooling), raw
         if browser_test:
             script = Path(__file__).with_name("browser.mjs")
             with run_access_proxy(host_port) as access_base:
@@ -376,7 +406,45 @@ plugins:
         assert sse["trigger"]["error_code"] == "server_is_overloaded", sse
         code, body = request(base, API + "/action", "POST", {"action": "release", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
+        test_inventory_changes(base, upstream_port)
     print("Pinned CLIProxyAPI: plugin ABI, management authorization, three pinned challenges, HTTP 503 cooldown, SSE overload isolation and restart passed")
+
+
+def test_inventory_changes(base, upstream_port):
+    auth_files = "/v0/management/auth-files"
+    expires = (datetime.now(timezone.utc) + timedelta(days=8)).isoformat()
+    for name, disabled in (("new", False), ("reenabled", True)):
+        filename = f"fixture-{name}.json"
+        token = f"fixture-upstream-{name}"
+        status, data = request(base, auth_files + "?name=" + filename, "POST", {
+            "type": "kimi", "access_token": token, "refresh_token": f"fixture-refresh-{name}",
+            "email": f"fixture-{name}@invalid", "expired": expires, "priority": 100,
+            "base_url": f"http://127.0.0.1:{upstream_port}", "disabled": disabled,
+        })
+        assert status == 200, (status, data)
+
+        def auth_from_state():
+            return next((x for x in get_state(base)["auths"] if x["name"] == filename), None)
+
+        if disabled:
+            auth = wait_for(auth_from_state, timeout=4)
+            assert auth["disabled"], auth
+            status, data = request(base, auth_files + "/status", "PATCH", {"name": filename, "disabled": False})
+            assert status == 200, (status, data)
+
+        Upstream.failures.add(f"Bearer {token}")
+        call_count = len(Upstream.calls)
+        call_business(base)
+        assert any(auth == f"Bearer {token}" and not probe for auth, _, probe in Upstream.calls[call_count:]), Upstream.calls[call_count:]
+        def isolated():
+            auth = auth_from_state()
+            return auth if auth and auth["isolated"] else None
+        auth = wait_for(isolated, timeout=4)
+        assert not auth["disabled"] and auth["trigger"]["http_status"] == 503, auth
+
+        status, data = request(base, auth_files + "?name=" + filename, "DELETE")
+        assert status == 200, (status, data)
+        wait_for(lambda: auth_from_state() is None, timeout=4)
 
 
 def call_business(base, stream=False):

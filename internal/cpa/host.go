@@ -55,12 +55,26 @@ func (h *Host) List(ctx context.Context) ([]guard.Auth, error) {
 	}
 	auths := make([]guard.Auth, 0, len(result.Files))
 	for _, a := range result.Files {
-		if a.ID == "" || a.RuntimeOnly || a.Source != "file" || a.Path == "" {
-			continue
+		if isPhysicalAuth(a) {
+			auths = append(auths, h.auth(a))
 		}
-		auths = append(auths, h.auth(a))
 	}
 	return auths, nil
+}
+
+func isPhysicalAuth(a pluginapi.HostAuthFileEntry) bool {
+	return a.ID != "" && !a.RuntimeOnly && a.Source == "file" && a.Path != ""
+}
+
+func (h *Host) LookupAuth(ctx context.Context, id, index string) (guard.Auth, error) {
+	var result pluginapi.HostAuthGetRuntimeResponse
+	if err := h.call(ctx, pluginabi.MethodHostAuthGetRuntime, pluginapi.HostAuthGetRequest{AuthIndex: index}, &result); err != nil {
+		return guard.Auth{}, err
+	}
+	if result.Auth.ID != id || !isPhysicalAuth(result.Auth) {
+		return guard.Auth{}, guard.ErrUnknownAuth
+	}
+	return h.auth(result.Auth), nil
 }
 
 func (h *Host) auth(a pluginapi.HostAuthFileEntry) guard.Auth {
@@ -70,10 +84,14 @@ func (h *Host) auth(a pluginapi.HostAuthFileEntry) guard.Auth {
 	snapshot := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d\x00%d\x00%d",
 		a.AuthIndex, a.Path, a.Provider, a.Size, a.ModTime.UnixNano(), a.CreatedAt.UnixNano(), a.LastRefresh.UnixNano())
 	digest := sha256.Sum256([]byte(snapshot))
+	var deadline time.Time
+	if a.Unavailable && a.NextRetryAfter.After(time.Now()) {
+		deadline = a.NextRetryAfter.UTC()
+	}
 	return guard.Auth{
 		ID: a.ID, Name: a.Name, Provider: strings.ToLower(a.Provider),
 		Disabled: a.Disabled || a.Status == "disabled",
-		Cooling:  a.Unavailable || a.NextRetryAfter.After(time.Now()), CooldownUntil: a.NextRetryAfter.UTC(),
+		Cooling:  !deadline.IsZero(), CooldownUntil: deadline,
 		Probeable: h.native.Load() && format != "", ProbeFormat: format, Version: hex.EncodeToString(digest[:]),
 	}
 }

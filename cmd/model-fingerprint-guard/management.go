@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Sh4peshifting/cpa-model-fingerprint-guard/internal/fingerprint"
 	"github.com/Sh4peshifting/cpa-model-fingerprint-guard/internal/guard"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -22,6 +21,7 @@ func routes() any {
 	return pluginapi.ManagementRegistrationResponse{
 		Routes: []pluginapi.ManagementRoute{
 			{Method: "GET", Path: apiPath + "/state"},
+			{Method: "POST", Path: apiPath + "/state"},
 			{Method: "PUT", Path: apiPath + "/settings"},
 			{Method: "PUT", Path: apiPath + "/auth-settings"},
 			{Method: "POST", Path: apiPath + "/action"},
@@ -36,7 +36,13 @@ func (p *runtime) manage(r pluginapi.ManagementRequest) pluginapi.ManagementResp
 	}
 	switch {
 	case r.Method == "GET" && r.Path == apiPath+"/state":
-		return jsonResponse(200, p.status())
+		return jsonResponse(200, p.status(nil))
+	case r.Method == "POST" && r.Path == apiPath+"/state":
+		var query viewQuery
+		if !decodeManagement(r.Body, &query) || !query.valid() {
+			return errorResponse(400, "分页或筛选参数无效")
+		}
+		return jsonResponse(200, p.status(&query))
 	case r.Method == "PUT" && r.Path == apiPath+"/settings":
 		current := p.View().Config
 		in := struct {
@@ -59,7 +65,7 @@ func (p *runtime) manage(r pluginapi.ManagementRequest) pluginapi.ManagementResp
 			Revision uint64                    `json:"revision"`
 			Auths    map[string]guard.Override `json:"auths"`
 		}
-		if !decodeManagement(r.Body, &in) || len(in.Auths) == 0 || len(in.Auths) > 250 {
+		if !decodeManagement(r.Body, &in) || len(in.Auths) == 0 || len(in.Auths) > maxBatchSize {
 			return errorResponse(400, "一次可设置 1 至 250 项认证")
 		}
 		// Validate provided fields before applying the revision-checked transaction.
@@ -74,7 +80,7 @@ func (p *runtime) manage(r pluginapi.ManagementRequest) pluginapi.ManagementResp
 			Action string   `json:"action"`
 			IDs    []string `json:"ids"`
 		}
-		if !decodeManagement(r.Body, &in) || len(in.IDs) == 0 || len(in.IDs) > 250 {
+		if !decodeManagement(r.Body, &in) || len(in.IDs) == 0 || len(in.IDs) > maxBatchSize {
 			return errorResponse(400, "一次可操作 1 至 250 项认证")
 		}
 		switch in.Action {
@@ -101,20 +107,20 @@ type runtimeSettings struct {
 	ConfigRejected           bool   `json:"config_rejected,omitempty"`
 }
 
-func (p *runtime) status() any {
+func (p *runtime) status(query *viewQuery) managementView {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	reference := p.references.Info()
-	return struct {
-		guard.View
-		Reference fingerprint.ReferenceInfo `json:"reference"`
-		Runtime   runtimeSettings           `json:"runtime_settings"`
-	}{View: p.View(), Reference: reference, Runtime: runtimeSettings{
+	result := managementView{View: p.View(), Reference: reference, Runtime: runtimeSettings{
 		NativeDiagnostics:        p.options.Native,
 		ReferenceAutoUpdate:      reference.Updating,
 		ReferenceRefreshInterval: p.options.ReferenceInterval.String(),
 		ConfigRejected:           p.configRejected,
 	}}
+	if query != nil {
+		result.paginate(*query)
+	}
+	return result
 }
 
 func decodeManagement(body []byte, out any) bool {

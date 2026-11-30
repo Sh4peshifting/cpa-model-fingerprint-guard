@@ -20,6 +20,9 @@
   --error-text: #8a3a30;
   --info-bg: #e4edf9;
   --info-text: #2c5680;
+  --detection-match: #22c55e;
+  --detection-mismatch: #ef4444;
+  --detection-failed: #facc15;
   --shadow: 0 1px 2px rgb(0 0 0 / .08);
 
   background: var(--page);
@@ -57,6 +60,9 @@
   --error-text: #f1b0a6;
   --info-bg: #24354a;
   --info-text: #b1d3fa;
+  --detection-match: var(--success-text);
+  --detection-mismatch: var(--error-text);
+  --detection-failed: var(--warning-text);
   --shadow: 0 1px 3px rgb(0 0 0 / .3);
 }
 
@@ -318,11 +324,61 @@ nav button[aria-selected="true"], nav button:hover:not(:disabled) {
 
 .collection-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .collection-tools p, p.collection-tools { font-size: 13px; }
-.check-label { display: flex; align-items: center; gap: 7px; }
-.check-label input { width: auto; }
-.batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding: 8px 12px; }
-.batch-actions b { margin-inline-end: 4px; }
+.selection-check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+}
+.selection-check:has(input:disabled) { cursor: not-allowed; opacity: .6; }
+.selection-check input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.selection-box {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  background: var(--floating);
+  color: var(--action-text);
+}
+.selection-box .icon { display: none; }
+.selection-check input:is(:checked, :indeterminate) + .selection-box { background: var(--action); border-color: var(--action); }
+.selection-check input:checked:not(:indeterminate) + .selection-box .icon { display: block; }
+.selection-check input:indeterminate + .selection-box::after { content: ""; width: 9px; height: 2px; background: currentColor; }
+.selection-check:hover input:not(:disabled) + .selection-box, .selection-check input:focus-visible + .selection-box {
+  border-color: var(--action);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--action) 20%, transparent);
+}
+.batch-actions {
+  position: fixed;
+  z-index: 8;
+  inset: auto 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  max-width: 960px;
+  margin-inline: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--control-border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--floating) 91%, transparent);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 30px rgb(0 0 0 / .16);
+}
+.batch-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.batch-actions b { margin-inline-end: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .batch-actions button { min-height: 32px; }
+body:has(#batch-actions:not([hidden])) #auth { padding-bottom: 102px; }
+.pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.pagination label { display: flex; align-items: center; margin-inline-end: 6px; }
+.pagination select { width: auto; }
+.pagination span { min-width: 80px; text-align: center; font-variant-numeric: tabular-nums; }
 form > .toolbar { margin: 20px 0 0; }
 
 .table-wrap {
@@ -372,7 +428,8 @@ td .row-actions { min-width: 210px; }
 
 .auth-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 314px), 1fr)); gap: 12px; }
 .auth-card { display: flex; flex-direction: column; min-width: 0; gap: 14px; }
-.auth-card:has(input:checked) { border-color: var(--action); }
+.auth-card:has(input:checked) { border-color: var(--action); box-shadow: 0 0 0 1px color-mix(in srgb, var(--action) 40%, transparent); }
+#auth-rows tr:has(input:checked) { background: var(--surface); }
 .auth-heading { display: flex; align-items: center; gap: 8px; }
 .auth-identity { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .auth-status { display: grid; gap: 4px; }
@@ -406,10 +463,11 @@ td .row-actions { min-width: 210px; }
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  background: var(--warning-text);
+  background: var(--detection-failed);
 }
-.detection-squares .match { background: var(--success-text); }
-.detection-squares .mismatch { background: var(--error-text); }
+.detection-squares .match { background: var(--detection-match); }
+.detection-squares .mismatch { background: var(--detection-mismatch); }
+.detection-square:hover { outline: 1px solid var(--text); outline-offset: 1px; }
 .detection-summary small { font-size: 11px; }
 .detection-tooltip {
   position: fixed;
@@ -540,4 +598,8 @@ dialog::backdrop { background: rgb(21 20 18 / .52); }
   .activity-row time { max-width: 110px; }
   #metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toolbar label:has(input) { max-width: none; }
+  .batch-actions { inset-inline: 8px; justify-content: center; }
+  .batch-group { justify-content: center; }
+  body:has(#batch-actions:not([hidden])) #auth { padding-bottom: 160px; }
+  .pagination { justify-content: center; }
 }

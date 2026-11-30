@@ -58,6 +58,11 @@ let editing = null;
 const selected = new Set();
 let authLayout = 'cards';
 let refreshRequest = null;
+const paging = { auth: { page: 1, size: 20 }, history: { page: 1, size: 20 } };
+let cooldownDeadlines = null;
+let cooldownRequest = null;
+let cooldownTimer;
+let searchTimer;
 let busy = false;
 const maxBatchSize = 250;
 let lastRender = '';
@@ -81,10 +86,10 @@ function message(text, bad = false) {
   if (text && node.dataset.tone !== 'info') noticeTimer = setTimeout(() => message(''), 5000);
 }
 byId('dismiss-notice').onclick = () => message('');
-async function api(path, method = 'GET', body, timeout = 15000) {
+async function api(path, method = 'GET', body, timeout = 15000, base = apiBase) {
   const headers = { Authorization: 'Bearer ' + key };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(apiBase + path, {
+  const response = await fetch(base + path, {
     // Same-origin access proxies need the browser's existing session cookie.
     method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     signal: AbortSignal.timeout(timeout),
@@ -95,13 +100,76 @@ async function api(path, method = 'GET', body, timeout = 15000) {
   if (!response.ok) throw new Error(data.error || '管理接口请求失败。');
   return data;
 }
+function cooldownIDs() {
+  if (cooldownDeadlines === null) return null;
+  const now = performance.now();
+  return [...cooldownDeadlines].filter(([, at]) => at > now).map(([id]) => id).sort();
+}
+async function readNativeCooldowns() {
+  const deadlines = new Map();
+  for (let page = 1; ; page++) {
+    const snapshot = await api('/auth-files?page_size=300&page=' + page, 'GET', undefined, 3500, '/v0/management');
+    if (!Array.isArray(snapshot.files)) return null;
+    const received = performance.now();
+    for (const file of snapshot.files) {
+      if (!Array.isArray(file.cooldowns)) return null;
+      const remaining = file.cooldowns.reduce((max, record) => Math.max(max, record.remaining_seconds || 0), 0);
+      if (remaining > 0 && file.id) deadlines.set(file.id, received + remaining * 1000);
+    }
+    if (!snapshot.has_more) return deadlines;
+  }
+}
+function syncNativeCooldowns() {
+  if (!view || busy || document.hidden || cooldownRequest ||
+      (byId('auth').hidden && byId('overview').hidden)) return;
+  cooldownRequest = readNativeCooldowns().catch(() => null).then(deadlines => {
+    const before = JSON.stringify(cooldownIDs());
+    cooldownDeadlines = deadlines;
+    clearTimeout(cooldownTimer);
+    if (JSON.stringify(cooldownIDs()) !== before) requestPage();
+    scheduleCooldownExpiry();
+  }).finally(() => { cooldownRequest = null; });
+}
+function scheduleCooldownExpiry() {
+  if (!cooldownDeadlines) return;
+  const now = performance.now();
+  let next = Infinity;
+  for (const at of cooldownDeadlines.values()) {
+    if (at > now) next = Math.min(next, at);
+  }
+  if (next < Infinity) {
+    cooldownTimer = setTimeout(() => {
+      requestPage();
+      scheduleCooldownExpiry();
+    }, next - now + 1);
+  }
+}
+function pageQuery() {
+  const query = {};
+  for (const [kind, page] of Object.entries(paging)) {
+    query[kind] = { page: page.page, page_size: page.size, search: byId(kind + '-search').value, status: byId(kind + '-filter').value };
+  }
+  query.auth.provider = byId('auth-provider').value;
+  query.native_cooling_ids = cooldownIDs();
+  return query;
+}
 function refresh(timeout) {
   if (!key) return Promise.resolve();
   if (refreshRequest) return refreshRequest;
-  const request = api('/state', 'GET', undefined, timeout).then(next => {
+  const query = pageQuery();
+  const requested = JSON.stringify(query);
+  const selectedIDs = selected.size <= maxBatchSize ? [...selected] : [];
+  const request = api('/state', 'POST', { ...query, selected_ids: selectedIDs }, timeout).then(next => {
+    if (requested !== JSON.stringify(pageQuery())) return;
+    for (const kind of Object.keys(paging)) paging[kind].page = next[kind + '_page'].page;
+    const validSelected = new Set(next.valid_selected_ids);
+    let selectionChanged = false;
+    for (const id of selectedIDs) {
+      if (!validSelected.has(id) && selected.delete(id)) selectionChanged = true;
+    }
     const serialized = JSON.stringify(next);
     view = next;
-    if (serialized !== lastRender) {
+    if (serialized !== lastRender || selectionChanged) {
       lastRender = serialized;
       render();
     }
@@ -117,6 +185,7 @@ async function refreshLatest() {
   await refreshRequest?.catch(() => {});
   await refresh();
 }
+function requestPage() { void refreshLatest().catch(error => message(error.message, true)); }
 function setConnected(connected) {
   byId('login-page').hidden = connected;
   byId('page-header').hidden = !connected;
@@ -165,6 +234,7 @@ async function connect(managementKey, automatic = false) {
     await refresh(automatic ? 5000 : undefined);
     drawSettings();
     setConnected(true);
+    syncNativeCooldowns();
     loginStatus('');
     if (!automatic) byId('tab-overview').focus();
   } catch (error) {
@@ -192,6 +262,7 @@ window.setInterval(() => {
   if (!view || busy || document.hidden) return;
   refresh().catch(error => message(error.message, true));
 }, 3000);
+window.setInterval(syncNativeCooldowns, 5000);
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 function openTab(tab, focus = false) {
   hideDetectionTooltip();
@@ -203,6 +274,8 @@ function openTab(tab, focus = false) {
     peer.tabIndex = active ? 0 : -1;
   }
   if (focus) tab.focus();
+  updateBatchActions();
+  syncNativeCooldowns();
 }
 for (const [index, tab] of tabs.entries()) {
   tab.onclick = () => openTab(tab);
@@ -255,16 +328,16 @@ function stateName(a) {
 }
 function render() {
   renderRuntimeOptions();
-  const auths = view.auths;
+  const overview = view.overview;
   const metrics = [
-    ['认证文件', auths.length, 'file'],
-    ['启用检测', auths.filter(a => a.policy.enabled).length, 'shield'],
-    ['正常调度', auths.filter(a => stateName(a) === 'normal').length, 'check'],
-    ['隔离', auths.filter(a => a.isolated && !a.disabled).length, 'lock'],
-    ['检测中', auths.filter(a => a.running).length, 'probe'],
-    ['待检测', auths.filter(a => a.pending && !a.running).length, 'history'],
-    ['宿主冷却', auths.filter(a => a.cooling && !a.disabled).length, 'probe'],
-    ['待人工处理', auths.filter(a => a.held && !a.disabled && !a.pending && !a.next_recheck && !a.next_probe).length, 'alert'],
+    ['认证文件', overview.total, 'file'],
+    ['启用检测', overview.enabled, 'shield'],
+    ['正常调度', overview.normal, 'check'],
+    ['隔离', overview.isolated, 'lock'],
+    ['检测中', overview.running, 'probe'],
+    ['待检测', overview.pending, 'history'],
+    ['宿主冷却', overview.cooling, 'probe'],
+    ['待人工处理', overview.manual, 'alert'],
   ];
   byId('metrics').replaceChildren(...metrics.map(([label, value, glyph]) => {
     const card = element('div', null, { class: 'metric' });
@@ -293,7 +366,7 @@ function render() {
     return item;
   }));
 
-  const recent = auths.filter(a => a.trigger?.at).sort((a, b) => b.trigger.at.localeCompare(a.trigger.at)).slice(0, 6);
+  const recent = overview.recent;
   if (recent.length) {
     byId('recent').replaceChildren(...recent.map(a => {
       const item = element('div', null, { class: 'activity-row' });
@@ -307,6 +380,13 @@ function render() {
     byId('recent').replaceChildren(element('p', '暂无异常'));
   }
   byId('reference-models').replaceChildren(...view.models.map(name => element('option', null, { value: name })));
+  const providerSelect = byId('auth-provider');
+  const provider = providerSelect.value;
+  const providers = new Set(view.providers || []);
+  if (provider) providers.add(provider);
+  providerSelect.replaceChildren(element('option', '全部提供商', { value: '' }),
+    ...[...providers].map(name => element('option', name, { value: name })));
+  providerSelect.value = provider;
   renderAuth();
   renderHistory();
 }
@@ -324,7 +404,9 @@ function showEmpty(kind, filtered, total) {
     reset.onclick = () => {
       byId(kind + '-search').value = '';
       byId(kind + '-filter').value = '';
-      if (kind === 'auth') renderAuth(); else renderHistory();
+      if (kind === 'auth') byId('auth-provider').value = '';
+      paging[kind].page = 1;
+      requestPage();
       byId(kind + '-search').focus();
     };
     line.append(reset);
@@ -338,28 +420,27 @@ function actionButton(text, name, glyph, fn, disabled = false) {
   button.onclick = fn;
   return button;
 }
-function filteredAuths() {
-  const query = byId('auth-search').value.trim().toLowerCase();
-  const filter = byId('auth-filter').value;
-  return view.auths.filter(a => (!filter || (filter === 'pending' ? a.pending && !a.running : stateName(a) === filter)) &&
-    [a.name, a.id, a.provider, a.policy.model, a.policy.expected, identifiedModel(a.last_result)].join(' ').toLowerCase().includes(query));
-}
-function setSelection(auths, value) {
-  for (const a of auths) {
-    if (value) selected.add(a.id); else selected.delete(a.id);
+function setSelection(ids, value) {
+  for (const id of ids) {
+    if (value) selected.add(id); else selected.delete(id);
   }
   renderAuth();
 }
 function credentialParts(a) {
-  const checkbox = element('input', null, { type: 'checkbox', 'aria-label': '选择 ' + a.name, 'data-control': 'select' });
-  checkbox.checked = selected.has(a.id);
-  checkbox.onchange = () => setSelection([a], checkbox.checked);
+  const checkbox = element('label', null, { class: 'selection-check' });
+  const input = element('input', null, { type: 'checkbox', 'aria-label': '选择 ' + a.name, 'data-control': 'select' });
+  const box = element('span', null, { class: 'selection-box', 'aria-hidden': 'true' });
+  box.append(icon('unlock'));
+  checkbox.append(input, box);
+  input.checked = selected.has(a.id);
+  input.onchange = () => setSelection([a.id], input.checked);
   const identity = element('div', null, { class: 'auth-identity' });
   identity.append(element('strong', a.name), element('small', a.provider));
   const status = element('div', null, { class: 'auth-status' });
   const badges = element('div', null, { class: 'auth-status-badges' });
   const state = stateName(a);
   badges.append(badge(translate(state), state));
+  if (a.cooling && state !== 'cooling') badges.append(badge(translate('cooling'), 'cooling'));
   if (a.running) badges.append(badge('检测中', 'pending'));
   else if (a.pending) badges.append(badge(a.pending === 'gateway_recheck' ? '待恢复复检' : '待检测', 'pending'));
   else if (a.next_recheck && !a.disabled) badges.append(badge('待复检', 'pending'));
@@ -419,22 +500,18 @@ byId('auth').addEventListener('pointerout', event => {
 document.addEventListener('scroll', hideDetectionTooltip, { capture: true, passive: true });
 window.addEventListener('resize', hideDetectionTooltip);
 
-function detectionSummary(records = []) {
-  if (!records.length) return element('small', '暂无检测记录');
+function detectionSummary(counts) {
+  if (!counts?.recent?.length) return element('small', '暂无检测记录');
   const summary = element('div', null, { class: 'detection-summary' });
   const squares = element('div', null, { class: 'detection-squares', role: 'group', 'aria-label': '最近 16 次检测结果' });
-  const counts = { match: 0, mismatch: 0, failed: 0 };
-  const outcomes = records.map(record => {
-    const status = record.result.status;
+  for (const record of [...counts.recent].reverse()) {
+    const status = record.status;
     const outcome = status === 'match' || status === 'mismatch' ? status : 'failed';
-    counts[outcome]++;
-    return outcome;
-  });
-  for (let i = Math.min(records.length, 16) - 1; i >= 0; i--) {
-    const label = localTime(records[i].at) + ' · ' + translate(records[i].result.status);
-    squares.append(element('span', null, { class: 'detection-square ' + outcomes[i], 'aria-label': label, role: 'img' }));
+    const label = localTime(record.at) + ' · ' + translate(status);
+    squares.append(element('span', null, { class: 'detection-square ' + outcome, 'aria-label': label, role: 'img' }));
   }
-  const rate = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(counts.match / records.length);
+  const rate = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
+    .format(counts.match / (counts.match + counts.mismatch + counts.failed));
   summary.append(squares, element('small',
     '一致 ' + counts.match + ' / 不一致 ' + counts.mismatch + ' / 失败 ' + counts.failed + ' · 一致率 ' + rate,
     { title: '按此认证的全部保留记录统计，证据不足、不支持和取消计入失败。' }));
@@ -473,15 +550,13 @@ function renderAuth() {
   if (!view) return;
   hideDetectionTooltip();
   if (detailsDialog.open) renderAuthDetails();
-  const valid = new Set(view.auths.map(a => a.id));
-  for (const id of selected) if (!valid.has(id)) selected.delete(id);
-  const auths = filteredAuths();
+  const auths = view.auths;
   const checkbox = byId('select-visible');
   const visibleSelected = auths.filter(a => selected.has(a.id)).length;
   checkbox.disabled = !auths.length;
   checkbox.checked = auths.length > 0 && visibleSelected === auths.length;
   checkbox.indeterminate = visibleSelected > 0 && !checkbox.checked;
-  byId('auth-count').textContent = '显示 ' + auths.length + ' / ' + view.auths.length + ' 项认证';
+  renderPagination('auth', view.auth_page, '项认证');
   updateBatchActions();
 
   const active = document.activeElement;
@@ -489,19 +564,14 @@ function renderAuth() {
   byId('auth-cards').hidden = authLayout !== 'cards' || !auths.length;
   byId('auth-table').hidden = authLayout !== 'table' || !auths.length;
   const target = byId(authLayout === 'cards' ? 'auth-cards' : 'auth-rows');
-  const recordsByAuth = new Map();
-  for (const row of view.history) {
-    if (!recordsByAuth.has(row.auth_id)) recordsByAuth.set(row.auth_id, []);
-    recordsByAuth.get(row.auth_id).push(row);
-  }
   byId(authLayout === 'cards' ? 'auth-rows' : 'auth-cards').replaceChildren();
-  target.replaceChildren(...auths.map(auth => credential(auth, recordsByAuth.get(auth.id))));
+  target.replaceChildren(...auths.map(auth => credential(auth, view.detections?.[auth.id])));
   if (activeCredential && active.dataset.control) {
     const item = target.querySelector('[data-auth="' + CSS.escape(activeCredential.dataset.auth) + '"]');
     const control = item?.querySelector('[data-control="' + active.dataset.control + '"]:not(:disabled)');
     (control || byId('auth-search')).focus({ preventScroll: true });
   }
-  showEmpty('auth', auths, view.auths.length);
+  showEmpty('auth', auths, view.auth_page.total);
 }
 
 const detailsDialog = byId('details-dialog');
@@ -545,9 +615,42 @@ for (const button of document.querySelectorAll('[data-layout]')) {
     renderAuth();
   };
 }
-byId('auth-search').oninput = renderAuth;
-byId('auth-filter').onchange = renderAuth;
-byId('select-visible').onchange = event => setSelection(filteredAuths(), event.target.checked);
+function renderPagination(kind, page, label) {
+  const start = page.filtered ? (page.page - 1) * page.page_size + 1 : 0;
+  const end = Math.min(page.page * page.page_size, page.filtered);
+  const range = start === end ? String(end) : start + '–' + end;
+  byId(kind + '-count').textContent = '显示 ' + range + ' / ' + page.filtered + ' ' + label +
+    (page.filtered !== page.total ? '，共 ' + page.total + ' ' + label : '');
+  byId(kind + '-page-number').textContent = '第 ' + page.page + ' / ' + page.pages + ' 页';
+  byId(kind + '-previous').disabled = page.page === 1;
+  byId(kind + '-next').disabled = page.page === page.pages;
+  byId(kind + '-page-size').value = String(page.page_size);
+}
+for (const [kind, page] of Object.entries(paging)) {
+  byId(kind + '-search').oninput = () => {
+    page.page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(requestPage, 160);
+  };
+  byId(kind + '-filter').onchange = () => { page.page = 1; requestPage(); };
+  byId(kind + '-page-size').onchange = event => {
+    page.size = Number(event.target.value);
+    page.page = 1;
+    requestPage();
+  };
+  byId(kind + '-previous').onclick = () => { page.page--; requestPage(); };
+  byId(kind + '-next').onclick = () => { page.page++; requestPage(); };
+}
+byId('auth-provider').onchange = () => { paging.auth.page = 1; requestPage(); };
+byId('select-visible').onchange = event => setSelection(view.auths.map(a => a.id), event.target.checked);
+byId('batch-page').onclick = () => setSelection(view.auths.map(a => a.id), true);
+byId('batch-filtered').onclick = () => setSelection(view.auth_page.matching_ids || [], true);
+byId('batch-invert').onclick = () => {
+  for (const a of view.auths) {
+    if (!selected.delete(a.id)) selected.add(a.id);
+  }
+  renderAuth();
+};
 byId('clear-selection').onclick = () => {
   selected.clear();
   renderAuth();
@@ -557,12 +660,7 @@ byId('clear-selection').onclick = () => {
 function renderHistory() {
   if (!view) return;
   const target = byId('history-rows');
-  const query = byId('history-search').value.trim().toLowerCase();
-  const filter = byId('history-filter').value;
-  const history = view.history.filter(row => (!filter || row.result.status === filter) &&
-    [row.name, row.auth_id, row.model, row.expected, identifiedModel(row.result), translate(row.action)]
-      .join(' ').toLowerCase().includes(query));
-  const rows = history.map(row => {
+  const rows = view.history.map(row => {
     const tr = element('tr');
     for (const value of [localTime(row.at), row.name, translate(row.trigger.reason), row.model + ' / ' + row.expected,
       identifiedModel(row.result), resultBadge(row.result.status), numberText(row.result.probability),
@@ -575,19 +673,21 @@ function renderHistory() {
   });
   target.replaceChildren(...rows);
   byId('history-table').hidden = !rows.length;
-  byId('history-count').textContent = '显示 ' + rows.length + ' / ' + view.history.length + ' 条记录';
-  showEmpty('history', rows, view.history.length);
+  renderPagination('history', view.history_page, '条记录');
+  showEmpty('history', rows, view.history_page.total);
 }
-byId('history-search').oninput = renderHistory;
-byId('history-filter').onchange = renderHistory;
 
 function updateBatchActions() {
   const tooMany = selected.size > maxBatchSize;
-  byId('batch-actions').hidden = !selected.size;
+  byId('batch-actions').hidden = byId('auth').hidden || !selected.size;
   const count = '已选 ' + selected.size + ' 项' + (tooMany ? ' · 每次最多 ' + maxBatchSize + ' 项' : '');
   const label = byId('selected-count');
   if (label.textContent !== count) label.textContent = count;
   for (const id of ['batch-on', 'batch-off', 'batch-check']) byId(id).disabled = busy || tooMany;
+  for (const id of ['batch-page', 'batch-invert']) byId(id).disabled = !view?.auths.length;
+  const filtered = byId('batch-filtered');
+  filtered.disabled = !view?.auth_page.matching_ids?.length;
+  filtered.title = view?.auth_page.filtered > maxBatchSize ? '一次最多选择 ' + maxBatchSize + ' 项认证' : '';
 }
 function syncWriteControls() {
   updateSettingsState();
