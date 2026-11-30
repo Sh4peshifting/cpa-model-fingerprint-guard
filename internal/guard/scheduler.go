@@ -205,7 +205,7 @@ func (g *Guard) finish(ctx context.Context, start time.Time, j *job, current Aut
 		if s.Isolated {
 			s.Held = true
 		}
-		g.nextScan = time.Time{}
+		g.nextInventory = time.Time{}
 		g.save()
 		return
 	}

@@ -30,29 +30,31 @@ type failureWindow struct {
 }
 
 type Guard struct {
-	mu           sync.Mutex
-	wg           sync.WaitGroup
-	host         Host
-	detector     Detector
-	path         string
-	now          func() time.Time
-	jitter       func(int) time.Duration
-	ctx          context.Context
-	cancel       context.CancelFunc
-	wake         chan struct{}
-	state        state
-	inventory    map[string]Auth
-	active       map[string]int
-	requests     map[string]*requestActivity
-	correlations map[string]*requestActivity
-	failures     map[string]failureWindow
-	running      map[string]*job
-	pauses       map[string]time.Time
-	overloads    map[string]int
-	nextScan     time.Time
-	dirty        bool
-	storageErr   bool
-	listErr      bool
+	mu            sync.Mutex
+	inventoryMu   sync.Mutex
+	wg            sync.WaitGroup
+	host          Host
+	detector      Detector
+	path          string
+	now           func() time.Time
+	jitter        func(int) time.Duration
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wake          chan struct{}
+	state         state
+	inventory     map[string]Auth
+	active        map[string]int
+	requests      map[string]*requestActivity
+	correlations  map[string]*requestActivity
+	failures      map[string]failureWindow
+	running       map[string]*job
+	pauses        map[string]time.Time
+	overloads     map[string]int
+	nextScan      time.Time
+	nextInventory time.Time
+	dirty         bool
+	storageErr    bool
+	listErr       bool
 }
 
 func Open(path string, initial Config, host Host, detector Detector) (*Guard, error) {
@@ -119,7 +121,7 @@ func (g *Guard) RefreshInventory() {
 		auth.Probeable = false
 		g.inventory[id] = auth
 	}
-	g.nextScan = time.Time{}
+	g.nextInventory = time.Time{}
 	g.signal()
 }
 
@@ -228,32 +230,105 @@ func (g *Guard) loop() {
 
 func (g *Guard) step() {
 	now := g.now().UTC()
+	g.refreshInventory(now)
 	g.mu.Lock()
-	scan := !now.Before(g.nextScan)
-	if scan {
-		g.nextScan = now.Add(seconds(g.state.Config.ScanSeconds))
-		g.mu.Unlock()
-		ctx, cancel := context.WithTimeout(g.ctx, 10*time.Second)
-		auths, err := g.host.List(ctx)
-		cancel()
-		g.mu.Lock()
-		if g.nextScan.IsZero() {
-			g.mu.Unlock()
-			return // A reconfiguration invalidated the in-flight scan.
-		}
-		g.listErr = err != nil
-		if err == nil {
-			g.reconcile(now, auths)
-		}
-	}
 	defer g.mu.Unlock()
 	if g.ctx.Err() != nil {
 		return
+	}
+	scan := !now.Before(g.nextScan)
+	if scan {
+		g.nextScan = now.Add(seconds(g.state.Config.ScanSeconds))
 	}
 	g.schedule(now, scan && !g.listErr)
 	if g.dirty {
 		g.save()
 	}
+}
+
+func (g *Guard) refreshInventory(now time.Time) {
+	g.inventoryMu.Lock()
+	defer g.inventoryMu.Unlock()
+	g.mu.Lock()
+	if now.Before(g.nextInventory) || g.ctx.Err() != nil {
+		g.mu.Unlock()
+		return
+	}
+	next := now.Add(time.Second)
+	g.nextInventory = next
+	g.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(g.ctx, 10*time.Second)
+	defer cancel()
+	auths, err := g.host.List(ctx)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.nextInventory != next || g.ctx.Err() != nil {
+		return
+	}
+	g.listErr = err != nil
+	if err == nil {
+		g.reconcile(now, auths)
+	}
+}
+
+// SyncSelectedAuth fills the short gap between CPA routing a new or reenabled
+// credential and the next inventory poll. It runs before recording the attempt.
+func (g *Guard) SyncSelectedAuth(id, index string) {
+	host, canLookup := g.host.(interface {
+		LookupAuth(context.Context, string, string) (Auth, error)
+	})
+	if !canLookup || id == "" || index == "" {
+		return
+	}
+	g.mu.Lock()
+	auth, known := g.inventory[id]
+	g.mu.Unlock()
+	if known && !auth.Disabled {
+		return
+	}
+
+	g.inventoryMu.Lock()
+	defer g.inventoryMu.Unlock()
+	g.mu.Lock()
+	auth, known = g.inventory[id]
+	inventory := g.nextInventory
+	g.mu.Unlock()
+	if known && !auth.Disabled {
+		return
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, time.Second)
+	defer cancel()
+	auth, err := host.LookupAuth(ctx, id, index)
+	if err != nil || auth.ID != id || auth.Disabled {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.nextInventory == inventory && g.ctx.Err() == nil {
+		g.updateAuth(g.now().UTC(), auth)
+		g.inventory[id] = auth
+	}
+}
+
+func (g *Guard) updateAuth(now time.Time, a Auth) {
+	s := g.state.Auths[a.ID]
+	if s == nil {
+		s = &AuthState{}
+		g.state.Auths[a.ID] = s
+	}
+	old, known := g.inventory[a.ID]
+	if s.Version == a.Version && !s.WatchUntil.IsZero() && (!known || old.Disabled == a.Disabled) {
+		return
+	}
+	if j := g.running[a.ID]; j != nil {
+		j.cancel()
+	}
+	delete(g.failures, a.ID)
+	s.Version = a.Version
+	s.Consecutive, s.GatewayFailures = 0, 0
+	s.WatchUntil = now.Add(seconds(g.state.Config.IdleSeconds))
+	g.dirty = true
 }
 
 func (g *Guard) reconcile(now time.Time, auths []Auth) {
@@ -264,21 +339,7 @@ func (g *Guard) reconcile(now time.Time, auths []Auth) {
 			continue
 		}
 		inventory[a.ID] = a
-		s := g.state.Auths[a.ID]
-		if s == nil {
-			s = &AuthState{}
-			g.state.Auths[a.ID] = s
-		}
-		if s.Version == a.Version && !s.WatchUntil.IsZero() {
-			continue
-		}
-		if j := g.running[a.ID]; j != nil {
-			j.cancel()
-		}
-		s.Version = a.Version
-		s.Consecutive, s.GatewayFailures = 0, 0
-		s.WatchUntil = now.Add(seconds(cfg.IdleSeconds))
-		g.dirty = true
+		g.updateAuth(now, a)
 	}
 	for id, s := range g.state.Auths {
 		if _, present := inventory[id]; present {

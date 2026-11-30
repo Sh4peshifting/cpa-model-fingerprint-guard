@@ -102,7 +102,7 @@ func TestBusinessCooldownDefersWithoutConsumingRetry(t *testing.T) {
 	g.state.Config.MaxRetries = 1
 	known := now.Add(30 * time.Second)
 	h.auths[0].CooldownUntil = known
-	g.nextScan = time.Time{}
+	g.nextInventory = time.Time{}
 	g.Begin("request", "a")
 	g.Observe("request", "a", "fixture", 502, "", "")
 	g.step()
