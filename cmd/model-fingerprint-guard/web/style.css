@@ -20,6 +20,9 @@
   --error-text: #8a3a30;
   --info-bg: #e4edf9;
   --info-text: #2c5680;
+  --detection-match: #22c55e;
+  --detection-mismatch: #ef4444;
+  --detection-failed: #facc15;
   --shadow: 0 1px 2px rgb(0 0 0 / .08);
 
   background: var(--page);
@@ -57,6 +60,9 @@
   --error-text: #f1b0a6;
   --info-bg: #24354a;
   --info-text: #b1d3fa;
+  --detection-match: var(--success-text);
+  --detection-mismatch: var(--error-text);
+  --detection-failed: var(--warning-text);
   --shadow: 0 1px 3px rgb(0 0 0 / .3);
 }
 
@@ -406,10 +412,11 @@ td .row-actions { min-width: 210px; }
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  background: var(--warning-text);
+  background: var(--detection-failed);
 }
-.detection-squares .match { background: var(--success-text); }
-.detection-squares .mismatch { background: var(--error-text); }
+.detection-squares .match { background: var(--detection-match); }
+.detection-squares .mismatch { background: var(--detection-mismatch); }
+.detection-square:hover { outline: 1px solid var(--text); outline-offset: 1px; }
 .detection-summary small { font-size: 11px; }
 .detection-tooltip {
   position: fixed;
