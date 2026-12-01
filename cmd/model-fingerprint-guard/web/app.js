@@ -48,7 +48,7 @@ const translations = {
 };
 const translate = value => translations[value] || value || '—';
 const localTime = value => value ? new Date(value).toLocaleString() : '—';
-const numberText = value => value == null ? '—' : value.toFixed(3);
+const probabilityText = value => value == null ? '无校准概率' : (value * 100).toFixed(2) + '%';
 const identifiedModel = result => result?.detected_class || result?.detected || '—';
 let key = '';
 let view = null;
@@ -663,9 +663,11 @@ function renderHistory() {
   const target = byId('history-rows');
   const rows = view.history.map(row => {
     const tr = element('tr');
-    for (const value of [localTime(row.at), row.name, translate(row.trigger.reason), row.model + ' / ' + row.expected,
-      identifiedModel(row.result), resultBadge(row.result.status), numberText(row.result.probability),
-      (row.duration_ms / 1000).toFixed(2) + ' 秒', translate(row.action)]) {
+    const details = actionButton('详情', 'history-detail', 'info', () => openHistoryDetail(row, details));
+    details.dataset.record = JSON.stringify([row.auth_id, row.at]);
+    details.setAttribute('aria-label', row.name + ' · ' + localTime(row.at) + ' · 检测详情');
+    for (const value of [localTime(row.at), row.name, translate(row.trigger.reason), resultBadge(row.result.status),
+      (row.duration_ms / 1000).toFixed(2) + ' 秒', translate(row.action), details]) {
       const cell = element('td');
       cell.append(value);
       tr.append(cell);
@@ -677,6 +679,74 @@ function renderHistory() {
   renderPagination('history', view.history_page, '条记录');
   showEmpty('history', rows, view.history_page.total);
 }
+
+const historyDialog = byId('history-dialog');
+let historyDetailRecord = '';
+let paletteRequest;
+async function drawHistoryPalette(samples) {
+  if (!samples.some(sample => sample.accepted)) return;
+  const record = historyDetailRecord;
+  paletteRequest ??= Promise.all([
+    import('./fingerprint-palette.mjs'),
+    fetch(new URL('./fingerprint-palette.json', location.href)).then(response => {
+      if (!response.ok) throw new Error('指纹色图数据无法载入');
+      return response.json();
+    }),
+  ]).catch(error => { paletteRequest = null; throw error; });
+  if (!historyDialog.open || historyDetailRecord !== record) return;
+  const [{ PALETTE_SIZE, samplePalette }, mapping] = await paletteRequest;
+  const colors = samplePalette(samples, mapping);
+  if (!colors.length) return;
+  const figure = byId('history-palette');
+  const canvas = figure.querySelector('canvas');
+  canvas.width = canvas.height = PALETTE_SIZE;
+  const ctx = canvas.getContext('2d');
+  colors.forEach((color, i) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(i % PALETTE_SIZE, Math.floor(i / PALETTE_SIZE), 1, 1);
+  });
+  figure.hidden = false;
+}
+function openHistoryDetail(row, trigger) {
+  historyDetailRecord = trigger.dataset.record;
+  const { result } = row;
+  byId('history-detail-caption').textContent = row.name + ' · ' + localTime(row.at);
+  const models = [
+    ['测试模型', row.model || '—'],
+    ['预期模型', row.expected || '—'],
+    [result.status === 'inconclusive' ? '识别模型（候选）' : '识别模型', identifiedModel(result)],
+    ['参考库内概率', probabilityText(result.probability)],
+  ];
+  byId('history-detail-models').replaceChildren(...models.flatMap(([name, value]) =>
+    [element('dt', name), element('dd', value)]));
+  const samples = result.samples || [];
+  const sampleList = byId('history-samples');
+  if (samples.length) {
+    sampleList.replaceChildren(...samples.map((sample, i) => {
+      const details = element('details', null, { class: 'history-sample' });
+      const reply = sample.reply || (sample.reply_redacted ? '回复中没有可保存的数字序列。' : '没有收到回复。');
+      details.append(element('summary', '取样 ' + (i + 1)),
+        element('h3', '提示词'), element('pre', sample.prompt),
+        element('h3', sample.reply_redacted && sample.reply ? '回复（提取的数字）' : '回复'),
+        element('pre', reply));
+      return details;
+    }));
+  } else {
+    sampleList.replaceChildren(element('p', '此记录没有保存取样。'));
+  }
+  byId('history-palette').hidden = true;
+  byId('history-palette-error').hidden = true;
+  historyDialog.showModal();
+  void drawHistoryPalette(samples).catch(() => {
+    if (historyDialog.open && historyDetailRecord === trigger.dataset.record) byId('history-palette-error').hidden = false;
+  });
+}
+byId('close-history-detail').onclick = () => historyDialog.close();
+historyDialog.addEventListener('close', () => {
+  const trigger = [...byId('history-rows').querySelectorAll('[data-record]')]
+    .find(button => button.dataset.record === historyDetailRecord);
+  (trigger || byId('history-search')).focus({ preventScroll: true });
+});
 
 function updateBatchActions() {
   const tooMany = selected.size > maxBatchSize;

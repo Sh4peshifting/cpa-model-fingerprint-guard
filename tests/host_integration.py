@@ -30,6 +30,7 @@ class Upstream(BaseHTTPRequestHandler):
     failures = set()
     sse_faults = set()
     challenge_barrier = None
+    full_samples = False
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -58,10 +59,11 @@ class Upstream(BaseHTTPRequestHandler):
             result = {"error": {"code": "server_is_overloaded", "message": "Our servers are currently overloaded. Please try again later."}}
         else:
             status = 200
+            reply = ", ".join(str(1 + i * 7 % 150 + i % 2 * 200) for i in range(300)) if probe and self.full_samples else "1, 2"
             result = {
                 "id": "chatcmpl-fixture", "object": "chat.completion", "created": 1,
                 "model": model,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "1, 2"}, "finish_reason": "stop"}],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
             }
         data = json.dumps(result).encode()
@@ -285,6 +287,7 @@ plugins:
           expected: {MODEL}
         scan_seconds: 3600
         parallel_challenges: true
+        min_probability: 1
         retry_seconds: 30
         jitter_seconds: 0
 """)
@@ -350,9 +353,14 @@ plugins:
         assert len(Upstream.calls) == 3 and all(auth == "Bearer fixture-upstream-a" and model == "k3" and probe
                                                for auth, model, probe in Upstream.calls), Upstream.calls
 
+        Upstream.full_samples = True
         code, body = request(base, API + "/action", "POST", {"action": "check", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
         wait_for(lambda: len(get_state(base)["history"]) >= 2)
+        Upstream.full_samples = False
+        inspected = get_state(base)["history"][0]["result"]
+        assert inspected["status"] == "inconclusive" and inspected["detected"] and inspected["probability"] < 1, inspected
+        assert len(inspected["samples"]) == 3 and all(s["accepted"] for s in inspected["samples"]), inspected
 
         Upstream.failures.add("Bearer fixture-upstream-a")
         call_business(base)
@@ -391,9 +399,9 @@ plugins:
         assert not cancelled["isolated"] and not cancelled.get("pending") and not cancelled["can_cancel"], cancelled
         code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "该认证没有可取消的检测任务", (code, body)
-        test_live_plugin_config(base, a)
         code, body = request(base, API + "/action", "POST", {"action": "isolate", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
+        test_live_plugin_config(base, a)
     with run_host(host, tmp):
         restored = wait_for(lambda: next((s for s in [get_state(base)] if s and len(s["auths"]) == 2), None))
         assert any(x["id"] == a and x["isolated"] and not x.get("pending") for x in restored["auths"])

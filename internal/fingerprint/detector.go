@@ -135,15 +135,34 @@ func check(ctx context.Context, p guard.Probe, ref *reference, transport Transpo
 		Model: p.Model, Strict: true, NoStream: true,
 		Effort: p.ReasoningEffort, ServiceTier: p.ServiceTier,
 	}
-	outputs, failure := sampleRound(ctx, p, transport, opts, challenges)
-	if failure.Status != "" {
-		return failure
+	outputs, samples, failure := sampleRound(ctx, p, transport, opts, challenges)
+	r := failure
+	if r.Status == guard.Cancelled {
+		return r
 	}
 	analysis, err := ref.engine.Analyze(outputs, true)
-	if err != nil {
-		return guard.Result{Status: guard.Inconclusive, Reason: "invalid_samples"}
+	if err == nil && analysis.Decision == "unscorable" && analysis.UsedOutputs > 0 {
+		// The SDK can rank incomplete rounds but does not calibrate their probabilities.
+		if partial, err := ref.engine.Analyze(outputs, false); err == nil {
+			analysis = partial
+		}
 	}
-	return ref.classify(analysis, expected, p.Probability)
+	if err == nil {
+		scored := ref.classify(analysis, expected, p.Probability)
+		if r.Status == "" {
+			r = scored
+		} else {
+			r.Detected, r.DetectedClass = scored.Detected, scored.DetectedClass
+			r.Score, r.Probability = scored.Score, scored.Probability
+		}
+		for _, diagnostic := range analysis.Diagnostics {
+			samples[diagnostic.Index].Accepted = diagnostic.Accepted
+		}
+	} else if r.Status == "" {
+		r = guard.Result{Status: guard.Inconclusive, Reason: "invalid_samples"}
+	}
+	r.Samples = samples
+	return r
 }
 
 func (ref *reference) expectedModel(expected string) string {
@@ -160,28 +179,38 @@ func (ref *reference) classify(analysis *lmfpd.Analysis, expected string, thresh
 	}
 	return r
 }
-func sampleRound(ctx context.Context, p guard.Probe, transport Transport, opts lmfpd.DetectConfig, challenges []lmfpd.Challenge) ([]lmfpd.Output, guard.Result) {
+func sampleRound(ctx context.Context, p guard.Probe, transport Transport, opts lmfpd.DetectConfig, challenges []lmfpd.Challenge) ([]lmfpd.Output, []guard.Sample, guard.Result) {
 	outputs := make([]lmfpd.Output, len(challenges))
-	if !p.ParallelChallenges {
-		for i, challenge := range challenges {
-			output, failure := sampleChallenge(ctx, p, transport, opts, challenge)
-			if failure.Status != "" {
-				return nil, failure
-			}
-			outputs[i] = output
-		}
-		return outputs, guard.Result{}
-	}
+	samples := make([]guard.Sample, len(challenges))
 	failures := make([]guard.Result, len(challenges))
-	var wg sync.WaitGroup
 	for i, challenge := range challenges {
-		wg.Go(func() {
-			outputs[i], failures[i] = sampleChallenge(ctx, p, transport, opts, challenge)
-		})
+		samples[i] = guard.Sample{Prompt: challenge.Prompt, ExpectedCount: challenge.ExpectedCount}
+		outputs[i].ExpectedCount = challenge.ExpectedCount
+	}
+	run := func(i int) {
+		text, failure := sampleChallenge(ctx, p, transport, opts, challenges[i])
+		samples[i].Reply, samples[i].ReplyRedacted = auditReply(text, challenges[i].ExpectedCount)
+		failures[i] = failure
+		if failure.Status == "" {
+			outputs[i].Text = text
+		}
+	}
+	if !p.ParallelChallenges {
+		for i := range challenges {
+			run(i)
+			if failures[i].Status != "" {
+				return outputs, samples, failures[i]
+			}
+		}
+		return outputs, samples, guard.Result{}
+	}
+	var wg sync.WaitGroup
+	for i := range challenges {
+		wg.Go(func() { run(i) })
 	}
 	wg.Wait()
 	if ctx.Err() != nil {
-		return nil, guard.Result{Status: guard.Cancelled}
+		return nil, nil, guard.Result{Status: guard.Cancelled}
 	}
 
 	// Keep an actual gateway failure and any CPA deadline from this round.
@@ -200,21 +229,20 @@ func sampleRound(ctx context.Context, p guard.Probe, transport Transport, opts l
 		}
 	}
 	failure.CooldownUntil = cooldown
-	return outputs, failure
+	return outputs, samples, failure
 }
 
-func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, opts lmfpd.DetectConfig, challenge lmfpd.Challenge) (lmfpd.Output, guard.Result) {
-	var output lmfpd.Output
+func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, opts lmfpd.DetectConfig, challenge lmfpd.Challenge) (string, guard.Result) {
 	if ctx.Err() != nil {
-		return output, guard.Result{Status: guard.Cancelled}
+		return "", guard.Result{Status: guard.Cancelled}
 	}
 	req, err := lmfpd.BuildRequest(opts, challenge.Prompt)
 	if err != nil {
-		return output, guard.Result{Status: guard.Unsupported, Reason: "invalid_probe_config"}
+		return "", guard.Result{Status: guard.Unsupported, Reason: "invalid_probe_config"}
 	}
 	payload, err := json.Marshal(req.Body)
 	if err != nil {
-		return output, guard.Result{Status: guard.Inconclusive, Reason: "challenge_failed"}
+		return "", guard.Result{Status: guard.Inconclusive, Reason: "challenge_failed"}
 	}
 	// Forward only the body and optional feature flag. The host owns credentials.
 	sampleCtx, cancel := context.WithTimeout(ctx, p.Timeout)
@@ -222,28 +250,31 @@ func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, op
 	callErr := sampleCtx.Err()
 	cancel()
 	if ctx.Err() != nil {
-		return output, guard.Result{Status: guard.Cancelled}
+		return "", guard.Result{Status: guard.Cancelled}
 	}
 	if errors.Is(callErr, context.DeadlineExceeded) {
-		return output, guard.Result{Status: guard.Transient, Reason: "timeout"}
+		return "", guard.Result{Status: guard.Transient, Reason: "timeout"}
 	}
 	if err != nil || reply.Status < 200 || reply.Status > 299 {
-		return output, guard.Result{
+		return "", guard.Result{
 			Status: guard.Transient, Reason: "upstream_failure", HTTPStatus: reply.Status,
 			Overloaded: isOverload(reply.Status, reply.Body), CooldownUntil: reply.CooldownUntil,
 		}
 	}
 	text, status := decodeSample(p.Protocol(), reply.Body)
 	if status != "" {
-		return output, guard.Result{Status: status, Reason: "invalid_sample", Overloaded: isOverload(reply.Status, reply.Body)}
+		return text, guard.Result{Status: status, Reason: "invalid_sample", Overloaded: isOverload(reply.Status, reply.Body)}
 	}
-	return lmfpd.Output{Text: text, ExpectedCount: challenge.ExpectedCount}, guard.Result{}
+	return text, guard.Result{}
 }
 
 func classify(a *lmfpd.Analysis, expected string, threshold float64) guard.Result {
 	r := guard.Result{
 		Status: guard.Inconclusive, Detected: a.Prediction,
 		Score: a.RankingScore, Probability: a.Probability, Reason: "insufficient_evidence",
+	}
+	if a.ProbabilityStatus != "reference_calibrated" || r.Probability != nil && !(*r.Probability >= 0 && *r.Probability <= 1) {
+		r.Probability = nil
 	}
 	// The pinned SDK leaves Evidence.Insufficient set even on calibrated results.
 	if a.Decision != "scored" || a.UsedOutputs != 3 || a.Prediction == "" ||

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +85,7 @@ func TestJSONSampleValidation(t *testing.T) {
 		status               guard.Status
 	}{
 		{"openai", `{"choices":[{"finish_reason":"stop","message":{"content":"1,2"}}]}`, "1,2", ""},
-		{"openai", `{"choices":[{"finish_reason":"length","message":{"content":"1,2"}}]}`, "", guard.Inconclusive},
+		{"openai", `{"choices":[{"finish_reason":"length","message":{"content":"1,2"}}]}`, "1,2", guard.Inconclusive},
 		{"claude", `{"stop_reason":"end_turn","content":[{"type":"text","text":"1,2"}]}`, "1,2", ""},
 		{"openai-response", `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"1,2"}]}]}`, "1,2", ""},
 		{"openai-response", `{"error":{"code":"server_is_overloaded"}}`, "", guard.Transient},
@@ -124,7 +126,7 @@ func TestPinnedProbeWithRealReference(t *testing.T) {
 	for _, target := range [][2]string{{"alias", d.Models()[0]}, {guard.ModelGPT61Sol, guard.ModelGPT61Sol}} {
 		probe.Model, probe.Expected = target[0], target[1]
 		clear(seen)
-		if got := d.Check(t.Context(), probe); len(seen) != 3 || got.Status != guard.Inconclusive {
+		if got := d.Check(t.Context(), probe); len(seen) != 3 || got.Status != guard.Inconclusive || len(got.Samples) != 3 || got.Samples[0].Prompt == "" || got.Samples[0].Reply != "1,2" || got.Samples[0].Accepted {
 			t.Fatalf("%s: samples = %d, result = %+v", probe.Model, len(seen), got)
 		}
 	}
@@ -152,5 +154,44 @@ func TestSDKSamplingOptionsInRequest(t *testing.T) {
 			})
 			sampleChallenge(t.Context(), p, sampler, opts, lmfpd.Challenge{Prompt: "sample", ExpectedCount: 1})
 		})
+	}
+}
+
+func TestPartialRankingAndAuditReplies(t *testing.T) {
+	dir := os.Getenv("MFG_TEST_REFERENCE")
+	if dir == "" {
+		t.Skip("set MFG_TEST_REFERENCE to the pinned lm-detector data directory")
+	}
+	numbers := make([]string, 300)
+	for i := range numbers {
+		// Alternate between two non-overlapping ranges.
+		numbers[i] = strconv.Itoa(1 + i*7%150 + (i%2)*200)
+	}
+	const secret = "authorization: Bearer fixture-sensitive-token"
+	longReply := strings.Join(numbers, ", ")
+	var calls int
+	probe := guard.Probe{Auth: guard.Auth{ProbeFormat: "openai"}, Model: "fixture", Probability: 1, Timeout: time.Second}
+	d, err := Open(t.Context(), dir, sampleFunc(func(_ context.Context, _ guard.Probe, _ []byte, _ string) (Response, error) {
+		calls++
+		text := secret + "\n" + longReply
+		if calls == 2 {
+			text = secret
+		}
+		body := `{"choices":[{"finish_reason":"stop","message":{"content":` + strconv.Quote(text) + `}}]}`
+		return Response{Status: 200, Body: []byte(body)}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Expected = d.Models()[0]
+	got := d.Check(t.Context(), probe)
+	if got.Status != guard.Inconclusive || got.Detected == "" || got.Probability != nil || len(got.Samples) != 3 {
+		t.Fatalf("partial result = %+v", got)
+	}
+	for i, sample := range got.Samples {
+		if !sample.ReplyRedacted || strings.Contains(sample.Reply, secret) || sample.Accepted != (i != 1) ||
+			(sample.Reply != "") != (i != 1) {
+			t.Fatalf("audit sample %d is invalid: %+v", i, sample)
+		}
 	}
 }

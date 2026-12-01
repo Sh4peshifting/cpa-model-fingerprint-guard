@@ -308,11 +308,32 @@ try {
   assert(await evaluate('!document.querySelector("#auth-rows .badge.isolated")'));
   await evaluate('document.querySelector("[data-tab=history]").click()');
   assert.deepEqual(await evaluate('["match", "transient"].map(status => document.getElementById("history-filter").querySelector("option[value=" + status + "]").textContent)'), ['一致', '失败']);
-  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#history thead th")).slice(3, 5).map(cell => cell.textContent)'),
-    ['测试 / 预期模型', '识别模型']);
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#history thead th")).map(cell => cell.textContent)'),
+    ['检测时间', '认证文件', '触发原因', '结果', '耗时', '处理结果', '详情']);
   assert(await evaluate('document.getElementById("history-rows").textContent.includes("证据不足")'));
-  assert.equal(await evaluate('document.querySelector("#history thead th:nth-child(7)").textContent'), '概率');
-  assert.equal(await evaluate('document.querySelector("#history-rows tr").cells[6].textContent'), '—');
+  await evaluate('document.getElementById("history-filter").value = "inconclusive"; document.getElementById("history-filter").onchange()');
+  await until(() => evaluate('[...document.querySelectorAll("#history-rows tr")].every(row => row.cells[3].textContent === "证据不足")'));
+  await evaluate('document.querySelector("#history-rows [data-control=history-detail]").click()');
+  assert.match(await evaluate('document.querySelector("#history-detail-models dd:last-child").textContent'), /%$/);
+  await until(async () => {
+    const error = await evaluate("document.getElementById('history-palette-error').hidden");
+    assert(error, 'Fingerprint palette could not load');
+    return evaluate('!document.getElementById("history-palette").hidden');
+  });
+  assert(await evaluate(`(() => {
+    const models = document.getElementById('history-detail-models');
+    const samples = [...document.querySelectorAll('#history-samples details')];
+    const canvas = document.querySelector('#history-palette canvas');
+    const pixels = canvas.getContext('2d').getImageData(0, 0, 12, 12).data;
+    const colors = new Set(Array.from({ length: 144 }, (_, i) => String(pixels.slice(i*4, i*4+4))));
+    return models.textContent.includes('识别模型（候选）') && models.querySelectorAll('dd')[2].textContent !== '—'
+      && /%$/.test(models.querySelectorAll('dd')[3].textContent)
+      && samples.length === 3 && samples.every(sample => !sample.open && sample.querySelector('pre').textContent.length > 80)
+      && canvas.width === 12 && canvas.height === 12 && colors.size > 3;
+  })()`));
+  await evaluate('document.querySelector("#history-samples summary").click()');
+  assert(await evaluate('document.querySelector("#history-samples details").open'));
+  await evaluate('document.getElementById("close-history-detail").click()');
   await useSingleItemPages('history');
   assert.equal(await evaluate('document.querySelectorAll("#history-rows tr").length'), 1);
   await evaluate('document.getElementById("history-next").click()');

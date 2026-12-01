@@ -237,6 +237,7 @@ func (g *Guard) finish(ctx context.Context, start time.Time, j *job, current Aut
 		r.CooldownUntil = current.CooldownUntil
 	}
 	s.LastCheck, s.LastModel, s.LastExpected, s.LastResult = now, j.Model, j.Expected, r
+	s.LastResult.Samples = nil
 	s.Pending, s.Due = "", time.Time{}
 	s.ManualFrom = ""
 	action := g.applyResult(now, j, s, trigger, r)
@@ -396,7 +397,21 @@ func (g *Guard) release(s *AuthState) {
 }
 
 func (g *Guard) trimHistory() {
-	if excess := len(g.state.History) - g.state.Config.HistoryLimit; excess > 0 {
-		g.state.History = append([]Record(nil), g.state.History[excess:]...)
+	// Allow room in the state file for JSON escaping, auth state and config.
+	const sampleBudget = 24 << 20
+	history := g.state.History
+	excess := max(0, len(history)-g.state.Config.HistoryLimit)
+	size := 0
+	for i := len(history) - 1; i >= excess; i-- {
+		for _, s := range history[i].Result.Samples {
+			size += len(s.Prompt) + len(s.Reply)
+		}
+		if size > sampleBudget {
+			excess = i + 1
+			break
+		}
+	}
+	if excess > 0 {
+		g.state.History = append([]Record(nil), history[excess:]...)
 	}
 }

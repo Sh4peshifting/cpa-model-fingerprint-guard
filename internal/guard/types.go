@@ -39,6 +39,15 @@ type Result struct {
 	Overloaded     bool      `json:"-"`
 	HTTPStatus     int       `json:"http_status,omitempty"`
 	CooldownUntil  time.Time `json:"-"`
+	Samples        []Sample  `json:"samples,omitempty"`
+}
+
+type Sample struct {
+	Prompt        string `json:"prompt"`
+	Reply         string `json:"reply,omitempty"`
+	ExpectedCount int    `json:"expected_count"`
+	Accepted      bool   `json:"accepted,omitempty"`
+	ReplyRedacted bool   `json:"reply_redacted,omitempty"`
 }
 
 type Probe struct {
