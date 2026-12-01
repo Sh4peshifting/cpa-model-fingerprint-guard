@@ -34,6 +34,7 @@ func TestModelCooldownRequiresMatchingCPAResponse(t *testing.T) {
 
 func TestHostCallbackUsesPinAndRejectsChangedAuth(t *testing.T) {
 	var calls int
+	wantProtocol, wantBeta := "openai-response", ""
 	auth := pluginapi.HostAuthFileEntry{ID: "a", Name: "a.json", AuthIndex: "index", Source: "file", Path: "/fake/a.json", Provider: "codex", AccountType: "oauth"}
 	h, err := NewHost(func(_ context.Context, method string, in, out any) error {
 		switch method {
@@ -45,7 +46,8 @@ func TestHostCallbackUsesPinAndRejectsChangedAuth(t *testing.T) {
 		case pluginabi.MethodHostModelExecute:
 			calls++
 			req := in.(pluginapi.HostModelExecutionRequest)
-			if req.AuthID != "a" || req.ForcedProvider != "codex" || req.Model != "a-model" || req.Stream {
+			if req.AuthID != "a" || req.ForcedProvider != "codex" || req.Model != "a-model" || req.Stream ||
+				req.EntryProtocol != wantProtocol || req.ExitProtocol != wantProtocol || req.Headers.Get("Anthropic-Beta") != wantBeta {
 				t.Fatalf("unlocked request: %+v", req)
 			}
 			*out.(*pluginapi.HostModelExecutionResponse) = pluginapi.HostModelExecutionResponse{StatusCode: 200}
@@ -58,11 +60,16 @@ func TestHostCallbackUsesPinAndRejectsChangedAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := guard.Probe{Auth: h.auth(auth), Model: "a-model"}
-	if _, err := h.Sample(t.Context(), p, "openai-response", nil); err != nil || calls != 1 {
+	if _, err := h.Sample(t.Context(), p, nil, ""); err != nil || calls != 1 {
 		t.Fatalf("probe = %v, calls = %d", err, calls)
 	}
+	wantProtocol, wantBeta = "claude", "fast-mode-2026-02-01"
+	p.API = "messages"
+	if _, err := h.Sample(t.Context(), p, nil, wantBeta); err != nil || calls != 2 {
+		t.Fatalf("overridden protocol = %v, calls = %d", err, calls)
+	}
 	auth.Size = 1
-	if _, err := h.Sample(t.Context(), p, "openai-response", nil); err == nil || calls != 1 {
+	if _, err := h.Sample(t.Context(), p, nil, ""); err == nil || calls != 2 {
 		t.Fatalf("changed credential dispatched, err = %v, calls = %d", err, calls)
 	}
 	headers := http.Header{}

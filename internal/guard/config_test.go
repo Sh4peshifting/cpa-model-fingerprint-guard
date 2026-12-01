@@ -64,3 +64,33 @@ func TestValidateConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPerAuthSamplingOptions(t *testing.T) {
+	g, _, d, _ := setupGuard(t, Match)
+	g.state.Config.Default.Idle = false
+	opts := SamplingOptions{API: "messages", ReasoningEffort: "none", ServiceTier: "fast"}
+	if err := g.UpdateAuths(g.View().Revision, map[string]Override{"a": {SamplingOptions: opts}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if err := g.Act("check", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(d.done)
+	g.step()
+	if a := nextProbe(t, d); a.SamplingOptions != opts || a.Protocol() != "claude" {
+		t.Fatalf("saved options not used for auth a: %+v", a)
+	}
+	g.wg.Wait()
+	g.step()
+	if b := nextProbe(t, d); b.SamplingOptions != (SamplingOptions{}) || b.Protocol() != b.ProbeFormat {
+		t.Fatalf("options leaked to another auth: %+v", b)
+	}
+	g.wg.Wait()
+	for _, invalid := range []SamplingOptions{{API: "invalid"}, {ReasoningEffort: "invalid"}, {ServiceTier: "invalid"}} {
+		if err := g.UpdateAuths(g.View().Revision, map[string]Override{"a": {SamplingOptions: invalid}}); err == nil {
+			t.Fatalf("accepted invalid options: %+v", invalid)
+		}
+	}
+}

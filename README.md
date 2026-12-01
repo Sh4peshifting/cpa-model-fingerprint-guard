@@ -55,6 +55,8 @@
 | `retry_seconds`、`max_retry_seconds`、`max_retries`、`jitter_seconds` | 指数退避、重试上限和随机抖动 |
 | `overload_limit`、`overload_pause_seconds`、`history_limit` | 过载保护门槛、暂停时长和历史条数 |
 
+在“认证管理 → 设置”中可以为单个认证选择接口协议（Responses、Chat Completions 或 Messages）、推理强度和服务等级。留空时沿用该提供商的原有协议，并省略未设置的推理和服务参数。可用档位由 CPA 的协议转译和上游模型决定。
+
 预期模型应选择参考库的规范 ID。业务恢复复检固定使用触发隔离的 Auth ID 和业务请求模型，匹配该模型的预期指纹后才自动解除隔离。模型别名通过 `expected_models` 指定预期指纹。SDK 的排名分数不是概率，参考库内校准概率也无法证明库外模型的身份。
 
 使用包含合并类别的参考库时，`gpt-6.1-sol` 请求仍发送到原模型，并按 `gpt-6-astra` 类别比较指纹。识别结果显示 `gpt-6-astra / gpt-6.1-sol`，概率对应这个指纹类别。参考库提供单独的 `gpt-6.1-sol` 条目后，插件会直接用该条目比较。[lm-detector 对合并类别的说明](https://github.com/Ikaleio/lm-detector/blob/e0472890bea827d15ca883636a77d4c10bbe843b/web/src/i18n/messages.ts#L135-L136)

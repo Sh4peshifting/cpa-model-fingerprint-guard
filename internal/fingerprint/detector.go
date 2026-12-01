@@ -19,7 +19,7 @@ import (
 )
 
 type Transport interface {
-	Sample(ctx context.Context, probe guard.Probe, protocol string, body []byte) (Response, error)
+	Sample(ctx context.Context, probe guard.Probe, body []byte, anthropicBeta string) (Response, error)
 }
 
 type Response struct {
@@ -122,8 +122,8 @@ func check(ctx context.Context, p guard.Probe, ref *reference, transport Transpo
 	if _, supported := slices.BinarySearch(ref.models, expected); !supported {
 		return guard.Result{Status: guard.Unsupported, Reason: "unknown_reference"}
 	}
-	api, protocol := protocolFormat(p.ProbeFormat)
-	if protocol == "" {
+	api := protocolAPI(p.Protocol())
+	if api == "" {
 		return guard.Result{Status: guard.Unsupported, Reason: "unsupported_route"}
 	}
 	challenges, err := lmfpd.GenerateChallenges(3)
@@ -133,8 +133,9 @@ func check(ctx context.Context, p guard.Probe, ref *reference, transport Transpo
 	opts := lmfpd.DetectConfig{
 		BaseURL: "https://unused.invalid", APIKey: "unused", API: api,
 		Model: p.Model, Strict: true, NoStream: true,
+		Effort: p.ReasoningEffort, ServiceTier: p.ServiceTier,
 	}
-	outputs, failure := sampleRound(ctx, p, transport, protocol, opts, challenges)
+	outputs, failure := sampleRound(ctx, p, transport, opts, challenges)
 	if failure.Status != "" {
 		return failure
 	}
@@ -159,11 +160,11 @@ func (ref *reference) classify(analysis *lmfpd.Analysis, expected string, thresh
 	}
 	return r
 }
-func sampleRound(ctx context.Context, p guard.Probe, transport Transport, protocol string, opts lmfpd.DetectConfig, challenges []lmfpd.Challenge) ([]lmfpd.Output, guard.Result) {
+func sampleRound(ctx context.Context, p guard.Probe, transport Transport, opts lmfpd.DetectConfig, challenges []lmfpd.Challenge) ([]lmfpd.Output, guard.Result) {
 	outputs := make([]lmfpd.Output, len(challenges))
 	if !p.ParallelChallenges {
 		for i, challenge := range challenges {
-			output, failure := sampleChallenge(ctx, p, transport, protocol, opts, challenge)
+			output, failure := sampleChallenge(ctx, p, transport, opts, challenge)
 			if failure.Status != "" {
 				return nil, failure
 			}
@@ -175,7 +176,7 @@ func sampleRound(ctx context.Context, p guard.Probe, transport Transport, protoc
 	var wg sync.WaitGroup
 	for i, challenge := range challenges {
 		wg.Go(func() {
-			outputs[i], failures[i] = sampleChallenge(ctx, p, transport, protocol, opts, challenge)
+			outputs[i], failures[i] = sampleChallenge(ctx, p, transport, opts, challenge)
 		})
 	}
 	wg.Wait()
@@ -202,7 +203,7 @@ func sampleRound(ctx context.Context, p guard.Probe, transport Transport, protoc
 	return outputs, failure
 }
 
-func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, protocol string, opts lmfpd.DetectConfig, challenge lmfpd.Challenge) (lmfpd.Output, guard.Result) {
+func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, opts lmfpd.DetectConfig, challenge lmfpd.Challenge) (lmfpd.Output, guard.Result) {
 	var output lmfpd.Output
 	if ctx.Err() != nil {
 		return output, guard.Result{Status: guard.Cancelled}
@@ -215,9 +216,9 @@ func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, pr
 	if err != nil {
 		return output, guard.Result{Status: guard.Inconclusive, Reason: "challenge_failed"}
 	}
-	// Only send the SDK-built request body. The host owns credentials and transport.
+	// Forward only the body and optional feature flag. The host owns credentials.
 	sampleCtx, cancel := context.WithTimeout(ctx, p.Timeout)
-	reply, err := transport.Sample(sampleCtx, p, protocol, payload)
+	reply, err := transport.Sample(sampleCtx, p, payload, req.Headers["anthropic-beta"])
 	callErr := sampleCtx.Err()
 	cancel()
 	if ctx.Err() != nil {
@@ -232,7 +233,7 @@ func sampleChallenge(ctx context.Context, p guard.Probe, transport Transport, pr
 			Overloaded: isOverload(reply.Status, reply.Body), CooldownUntil: reply.CooldownUntil,
 		}
 	}
-	text, status := decodeSample(protocol, reply.Body)
+	text, status := decodeSample(p.Protocol(), reply.Body)
 	if status != "" {
 		return output, guard.Result{Status: status, Reason: "invalid_sample", Overloaded: isOverload(reply.Status, reply.Body)}
 	}
@@ -267,15 +268,15 @@ func isOverload(status int, body []byte) bool {
 	return strings.Contains(text, "server_is_overloaded") || strings.Contains(text, "servers are currently overloaded")
 }
 
-func protocolFormat(format string) (lmfpd.API, string) {
+func protocolAPI(format string) lmfpd.API {
 	switch format {
 	case "openai-response":
-		return lmfpd.APIResponses, format
+		return lmfpd.APIResponses
 	case "openai":
-		return lmfpd.APIChatCompletions, format
+		return lmfpd.APIChatCompletions
 	case "claude":
-		return lmfpd.APIMessages, format
+		return lmfpd.APIMessages
 	default:
-		return "", ""
+		return ""
 	}
 }

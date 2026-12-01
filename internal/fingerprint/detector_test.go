@@ -94,10 +94,10 @@ func TestJSONSampleValidation(t *testing.T) {
 	}
 }
 
-type sampleFunc func(context.Context, guard.Probe, string, []byte) (Response, error)
+type sampleFunc func(context.Context, guard.Probe, []byte, string) (Response, error)
 
-func (f sampleFunc) Sample(ctx context.Context, p guard.Probe, protocol string, body []byte) (Response, error) {
-	return f(ctx, p, protocol, body)
+func (f sampleFunc) Sample(ctx context.Context, p guard.Probe, body []byte, beta string) (Response, error) {
+	return f(ctx, p, body, beta)
 }
 
 func TestPinnedProbeWithRealReference(t *testing.T) {
@@ -107,12 +107,12 @@ func TestPinnedProbeWithRealReference(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	probe := guard.Probe{Auth: guard.Auth{ID: "a", Provider: "codex", ProbeFormat: "openai-response"}, Model: "alias", Timeout: time.Second, Probability: .9}
-	d, err := Open(t.Context(), dir, sampleFunc(func(_ context.Context, p guard.Probe, protocol string, body []byte) (Response, error) {
+	d, err := Open(t.Context(), dir, sampleFunc(func(_ context.Context, p guard.Probe, body []byte, beta string) (Response, error) {
 		var request map[string]any
 		if err := json.Unmarshal(body, &request); err != nil {
 			t.Fatal(err)
 		}
-		if p.ID != "a" || p.Model != probe.Model || protocol != "openai-response" || request["model"] != probe.Model || seen[string(body)] {
+		if p.ID != "a" || p.Model != probe.Model || p.Protocol() != "openai-response" || beta != "" || request["model"] != probe.Model || seen[string(body)] {
 			t.Fatalf("unlocked or duplicate probe: %+v", p)
 		}
 		seen[string(body)] = true
@@ -127,5 +127,30 @@ func TestPinnedProbeWithRealReference(t *testing.T) {
 		if got := d.Check(t.Context(), probe); len(seen) != 3 || got.Status != guard.Inconclusive {
 			t.Fatalf("%s: samples = %d, result = %+v", probe.Model, len(seen), got)
 		}
+	}
+}
+
+func TestSDKSamplingOptionsInRequest(t *testing.T) {
+	for _, tc := range []struct {
+		api, effort, tier, wantBody, wantBeta string
+	}{
+		{"responses", "xhigh", "fast", `{"input":[{"content":"sample","role":"user"}],"model":"fixture","reasoning":{"effort":"xhigh"},"service_tier":"fast","store":false,"stream":false}`, ""},
+		{"chat_completions", "low", "flex", `{"messages":[{"content":"sample","role":"user"}],"model":"fixture","reasoning_effort":"low","service_tier":"flex","stream":false}`, ""},
+		{"messages", "none", "fast", `{"max_tokens":8192,"messages":[{"content":"sample","role":"user"}],"model":"fixture","speed":"fast","stream":false,"thinking":{"type":"disabled"}}`, "fast-mode-2026-02-01"},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			p := guard.Probe{Model: "fixture", Timeout: time.Second, SamplingOptions: guard.SamplingOptions{
+				API: tc.api, ReasoningEffort: tc.effort, ServiceTier: tc.tier,
+			}}
+			opts := lmfpd.DetectConfig{BaseURL: "https://unused.invalid", APIKey: "unused", Model: p.Model,
+				API: protocolAPI(p.Protocol()), Effort: p.ReasoningEffort, ServiceTier: p.ServiceTier, NoStream: true}
+			sampler := sampleFunc(func(_ context.Context, _ guard.Probe, body []byte, beta string) (Response, error) {
+				if string(body) != tc.wantBody || beta != tc.wantBeta {
+					t.Fatalf("body = %s, beta = %q", body, beta)
+				}
+				return Response{Status: 200}, nil
+			})
+			sampleChallenge(t.Context(), p, sampler, opts, lmfpd.Challenge{Prompt: "sample", ExpectedCount: 1})
+		})
 	}
 }

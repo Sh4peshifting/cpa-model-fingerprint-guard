@@ -43,11 +43,26 @@ type Result struct {
 
 type Probe struct {
 	Auth
+	SamplingOptions
 	Model              string
 	Expected           string
 	Probability        float64
 	Timeout            time.Duration
 	ParallelChallenges bool
+}
+
+// Protocol is the CPA request and response format for the selected SDK API.
+func (p Probe) Protocol() string {
+	switch p.API {
+	case "responses":
+		return "openai-response"
+	case "chat_completions":
+		return "openai"
+	case "messages":
+		return "claude"
+	default:
+		return p.ProbeFormat
+	}
 }
 
 type Host interface {

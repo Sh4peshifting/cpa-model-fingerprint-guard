@@ -824,6 +824,9 @@ const settingHelp = {
   trigger: '业务错误达到触发条件时，隔离该认证并安排检测。',
   model: '传给 CPA 的请求模型名，可填写该认证支持的模型别名。',
   expected: '用于比较指纹的参考库模型 ID。',
+  api: '由 CPA 按此协议接收并返回检测请求。留空时沿用该提供商的默认协议。',
+  reasoning_effort: '由 SDK 写入检测请求。支持的档位取决于所测模型。',
+  service_tier: '由 SDK 写入检测请求。可用档位取决于该提供商、模型和认证。',
   history_limit: '所有认证共用的保留上限。认证管理按仍保留的记录统计。',
   scan_seconds: '检查空闲认证和到期的不一致复检的周期。',
   idle_seconds: '距离该认证最后一次业务活动的最短等待时间。',
@@ -853,7 +856,7 @@ const settingHelp = {
 };
 let fieldSequence = 0;
 function field(container, name, spec, value, inherit = false) {
-  const [label, type] = spec;
+  const [label, type, options] = spec;
   const id = 'setting-' + ++fieldSequence;
   const tipId = id + '-help';
   const wrapper = element('div', null, { class: 'field' });
@@ -873,6 +876,11 @@ function field(container, name, spec, value, inherit = false) {
     if (inherit) choices.unshift(['', '继承']);
     for (const [v, text] of choices) input.append(element('option', text, { value: v }));
     input.value = value == null ? '' : String(value);
+  } else if (type === 'choice') {
+    input = element('select');
+    input.append(element('option', '沿用现有行为', { value: '' }));
+    for (const [v, text] of options) input.append(element('option', text, { value: v }));
+    input.value = value ?? '';
   } else if (type === 'json') {
     input = element('textarea', null, { rows: 4, spellcheck: 'false' });
     input.value = JSON.stringify(value ?? {}, null, 2);
@@ -992,6 +1000,18 @@ byId('settings-form').onsubmit = event => {
   }, { errorId: 'settings-error', applied: refreshed => { if (refreshed) drawSettings(); } });
 };
 const authDialog = byId('auth-dialog');
+const authSamplingFields = {
+  api: ['接口协议', 'choice', [
+    ['responses', 'OpenAI Responses'], ['chat_completions', 'OpenAI Chat Completions'], ['messages', 'Anthropic Messages'],
+  ]],
+  reasoning_effort: ['推理强度', 'choice', [
+    ['default', '模型默认'], ['none', '关闭'], ['minimal', '极低'], ['low', '低'], ['medium', '中'],
+    ['high', '高'], ['xhigh', '极高'], ['max', '最高'],
+  ]],
+  service_tier: ['服务等级', 'choice', [
+    ['default', 'Default'], ['flex', 'Flex'], ['fast', 'Fast'], ['ultrafast', 'Ultrafast'],
+  ]],
+};
 function editAuth(a) {
   if (busy) return;
   editing = { id: a.id, revision: view.revision };
@@ -999,7 +1019,9 @@ function editAuth(a) {
   formError('auth-error');
   const container = byId('auth-fields');
   container.replaceChildren();
-  for (const [name, spec] of Object.entries(policyFields)) field(container, name, spec, view.config.auths?.[a.id]?.[name], true);
+  for (const [name, spec] of Object.entries({ ...policyFields, ...authSamplingFields })) {
+    field(container, name, spec, view.config.auths?.[a.id]?.[name], true);
+  }
   authDialog.showModal();
 }
 byId('close-dialog').onclick = () => authDialog.close();

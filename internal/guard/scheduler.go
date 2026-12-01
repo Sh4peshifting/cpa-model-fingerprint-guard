@@ -161,7 +161,10 @@ func (g *Guard) launch(a Auth, s *AuthState, cfg Config) {
 	}
 	ctx, cancel := context.WithCancel(g.ctx)
 	j := &job{
-		Probe:  Probe{Auth: a, Model: model, Expected: expect, Probability: cfg.MinProbability, Timeout: seconds(cfg.TimeoutSeconds), ParallelChallenges: cfg.ParallelChallenges},
+		Probe: Probe{
+			Auth: a, SamplingOptions: cfg.Auths[a.ID].SamplingOptions, Model: model, Expected: expect,
+			Probability: cfg.MinProbability, Timeout: seconds(cfg.TimeoutSeconds), ParallelChallenges: cfg.ParallelChallenges,
+		},
 		reason: reason, trigger: s.Trigger, revision: g.state.Revision, cancel: cancel,
 	}
 	g.running[a.ID] = j
