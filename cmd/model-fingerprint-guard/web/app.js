@@ -460,12 +460,13 @@ function credentialParts(a) {
   const actions = element('div', null, { class: 'row-actions' });
   actions.append(
     actionButton('设置', 'settings', 'settings', () => editAuth(a)),
-    actionButton('检测', 'check', 'probe', () => action('check', [a.id]), a.disabled || !a.policy.enabled || !a.probeable || a.running),
+    actionButton('检测', 'check', 'probe', () => action('check', [a.id]),
+      a.disabled || !a.policy.enabled || !a.probeable || (a.running && !['idle', 'recheck', 'gateway_recheck'].includes(a.pending))),
   );
-  if ((a.pending || a.next_recheck) && !a.running) {
+  if (a.can_cancel) {
     const cancel = actionButton('取消检测', 'cancel', 'close', () => action('cancel', [a.id]));
     if (a.pending === 'recheck' || a.pending === 'gateway_recheck' || !a.pending) {
-      cancel.title = '取消自动复检，保持隔离并等待人工处理';
+      cancel.title = '跳过本轮自动复检，从取消时重新计算复检间隔';
     }
     actions.append(cancel);
   }

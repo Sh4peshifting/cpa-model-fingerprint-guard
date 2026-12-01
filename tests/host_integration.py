@@ -388,10 +388,12 @@ plugins:
             code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
             assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
         cancelled = next(x for x in get_state(base)["auths"] if x["id"] == a)
-        assert cancelled["isolated"] and cancelled["held"] and not cancelled.get("pending"), cancelled
+        assert not cancelled["isolated"] and not cancelled.get("pending") and not cancelled["can_cancel"], cancelled
         code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
-        assert code == 200 and json.loads(body)["results"][a] == "该认证没有可取消的待检测任务", (code, body)
+        assert code == 200 and json.loads(body)["results"][a] == "该认证没有可取消的检测任务", (code, body)
         test_live_plugin_config(base, a)
+        code, body = request(base, API + "/action", "POST", {"action": "isolate", "ids": [a]})
+        assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
     with run_host(host, tmp):
         restored = wait_for(lambda: next((s for s in [get_state(base)] if s and len(s["auths"]) == 2), None))
         assert any(x["id"] == a and x["isolated"] and not x.get("pending") for x in restored["auths"])

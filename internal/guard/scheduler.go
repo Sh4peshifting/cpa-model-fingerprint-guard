@@ -124,6 +124,9 @@ func mismatchRecheckDue(a Auth, s *AuthState, p Policy, cfg Config) time.Time {
 	if s.LastCheck.After(last) {
 		last = s.LastCheck
 	}
+	if s.RecheckSkippedAt.After(last) {
+		last = s.RecheckSkippedAt
+	}
 	return last.Add(seconds(cfg.MismatchRecheckSeconds))
 }
 
@@ -131,8 +134,15 @@ func (g *Guard) launch(a Auth, s *AuthState, cfg Config) {
 	p := cfg.Policy(a.ID, a.Provider)
 	model, expect := cfg.Target(p, s.Trigger.Model)
 	target := s.Pending
-	if target == "manual" && s.CancelledRecheck != "" {
-		target = s.CancelledRecheck
+	reason := s.Pending
+	if target == "manual" {
+		switch s.ManualFrom {
+		case mismatchRecheck, gatewayRecheck:
+			target, reason = s.ManualFrom, s.ManualFrom
+		}
+		if s.CancelledRecheck != "" {
+			target = s.CancelledRecheck
+		}
 	}
 	switch target {
 	case mismatchRecheck:
@@ -152,7 +162,7 @@ func (g *Guard) launch(a Auth, s *AuthState, cfg Config) {
 	ctx, cancel := context.WithCancel(g.ctx)
 	j := &job{
 		Probe:  Probe{Auth: a, Model: model, Expected: expect, Probability: cfg.MinProbability, Timeout: seconds(cfg.TimeoutSeconds), ParallelChallenges: cfg.ParallelChallenges},
-		reason: s.Pending, trigger: s.Trigger, revision: g.state.Revision, cancel: cancel,
+		reason: reason, trigger: s.Trigger, revision: g.state.Revision, cancel: cancel,
 	}
 	g.running[a.ID] = j
 	g.wg.Go(func() {
@@ -200,6 +210,7 @@ func (g *Guard) finish(ctx context.Context, start time.Time, j *job, current Aut
 	} else if current.ID == "" || current.Disabled || current.Version != j.Version {
 		if !s.Isolated || !s.Trigger.isBusiness() {
 			s.Pending, s.Due = "", time.Time{}
+			s.ManualFrom = ""
 		}
 		s.Consecutive, s.GatewayFailures = 0, 0
 		if s.Isolated {
@@ -224,6 +235,7 @@ func (g *Guard) finish(ctx context.Context, start time.Time, j *job, current Aut
 	}
 	s.LastCheck, s.LastModel, s.LastExpected, s.LastResult = now, j.Model, j.Expected, r
 	s.Pending, s.Due = "", time.Time{}
+	s.ManualFrom = ""
 	action := g.applyResult(now, j, s, trigger, r)
 	if action != "cooldown_wait" {
 		g.recordOverload(now, j.Provider, r.Overloaded)
@@ -294,6 +306,7 @@ func (g *Guard) applyResult(now time.Time, j *job, s *AuthState, trigger Trigger
 			Detected: r.Detected, Score: r.Score, Probability: r.Probability,
 			Consecutive: s.Consecutive, Confirmed: now,
 		}
+		s.RecheckSkippedAt, s.GatewaySkippedAt = time.Time{}, time.Time{}
 		s.Isolated, s.Held = true, true
 		if s.Trigger.At.IsZero() {
 			s.Trigger = trigger
@@ -332,6 +345,7 @@ func (r Result) GatewayFailure() bool {
 
 func (g *Guard) queueGatewayRecheck(now time.Time, s *AuthState) string {
 	s.Held = true
+	s.GatewaySkippedAt = time.Time{}
 	s.Pending, s.Due = gatewayRecheck, now.Add(seconds(g.state.Config.GatewayRecheckSeconds))
 	return "gateway_recheck_scheduled"
 }
@@ -374,6 +388,8 @@ func (g *Guard) release(s *AuthState) {
 	s.Isolated, s.Held, s.Retries, s.Consecutive = false, false, 0, 0
 	s.Trigger, s.Pending, s.Due, s.GatewayFailures, s.ProbeCooldown = Trigger{}, "", time.Time{}, 0, time.Time{}
 	s.CancelledRecheck = ""
+	s.ManualFrom = ""
+	s.RecheckSkippedAt, s.GatewaySkippedAt = time.Time{}, time.Time{}
 }
 
 func (g *Guard) trimHistory() {

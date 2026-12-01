@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestCancelQueuedProbeLeavesRunningProbeAlone(t *testing.T) {
+func TestCancelQueuedAndRunningProbes(t *testing.T) {
 	g, _, d, _ := setupGuard(t, Match)
 	g.state.Config.Default.Idle = false
 	if err := g.Act("check", "a"); err != nil {
@@ -18,7 +18,7 @@ func TestCancelQueuedProbeLeavesRunningProbeAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.step()
-	if err := g.Act("cancel", "a"); !errors.Is(err, ErrNoQueuedProbe) {
+	if err := g.Act("cancel", "a"); err != nil {
 		t.Fatalf("cancel running probe = %v", err)
 	}
 	if err := g.Act("cancel", "b"); err != nil {
@@ -31,10 +31,12 @@ func TestCancelQueuedProbeLeavesRunningProbeAlone(t *testing.T) {
 	g.wg.Wait()
 	g.step()
 	view := g.View()
-	if b := view.Auths[1]; b.Running || b.Pending != "" || !b.LastCheck.IsZero() {
-		t.Fatalf("cancelled probe still ran: %+v", b)
+	for _, a := range view.Auths {
+		if a.Running || a.CanCancel || a.Pending != "" || !a.LastCheck.IsZero() {
+			t.Fatalf("cancelled probe still ran: %+v", a)
+		}
 	}
-	if len(view.History) != 1 || view.History[0].AuthID != "a" || view.History[0].Result.Status != Match {
+	if len(view.History) != 0 {
 		t.Fatalf("history = %+v", view.History)
 	}
 }
@@ -75,17 +77,12 @@ func TestCancellingIdleProbeSkipsOnlyOneCycle(t *testing.T) {
 	reopened.wg.Wait()
 }
 
-func TestCancellingRechecksLeavesManualOnlyQuarantine(t *testing.T) {
+func TestLegacyCancelledRechecksRemainHeld(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
-		scheduled    bool
-		legacy       bool
 	}{
-		{name: "queued mismatch", reason: mismatchRecheck},
-		{name: "scheduled mismatch", reason: mismatchRecheck, scheduled: true},
-		{name: "queued gateway", reason: gatewayRecheck},
-		{name: "legacy mismatch", reason: mismatchRecheck, legacy: true},
-		{name: "legacy gateway", reason: gatewayRecheck, legacy: true},
+		{name: "legacy mismatch", reason: mismatchRecheck},
+		{name: "legacy gateway", reason: gatewayRecheck},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, h, d, now := setupGuard(t, Transient)
@@ -101,20 +98,14 @@ func TestCancellingRechecksLeavesManualOnlyQuarantine(t *testing.T) {
 			if tc.reason == mismatchRecheck {
 				s.Abnormal = &Abnormal{Confirmed: lastCheck, RequestModel: "fixture", Expected: "fixture-reference"}
 			}
-			if !tc.scheduled {
-				s.Pending, s.Due = tc.reason, now.Add(time.Second)
+			s.Pending, s.Due = tc.reason, now.Add(time.Second)
+			switch tc.reason {
+			case mismatchRecheck:
+				s.LegacyRecheckSkippedAt = *now
+			case gatewayRecheck:
+				s.LegacyGatewaySkippedAt = *now
 			}
-			if tc.legacy {
-				switch tc.reason {
-				case mismatchRecheck:
-					s.LegacyRecheckSkippedAt = *now
-				case gatewayRecheck:
-					s.LegacyGatewaySkippedAt = *now
-				}
-				if err := g.save(); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := g.Act("cancel", "a"); err != nil {
+			if err := g.save(); err != nil {
 				t.Fatal(err)
 			}
 			g.Close()
@@ -166,5 +157,114 @@ func TestCancellingRechecksLeavesManualOnlyQuarantine(t *testing.T) {
 				t.Fatalf("matching manual check left the auth quarantined: %+v", a)
 			}
 		})
+	}
+}
+
+func TestSkipAutomaticRoundFromCancellationTime(t *testing.T) {
+	for _, round := range []string{"idle", mismatchRecheck, gatewayRecheck} {
+		for _, mode := range []string{"automatic", "manual override", "running override"} {
+			t.Run(round+"/"+mode, func(t *testing.T) {
+				g, h, d, now := setupGuard(t, Match)
+				*now = time.Now().UTC()
+				cfg := &g.state.Config
+				cfg.ScanSeconds, cfg.IntervalSeconds, cfg.MismatchRecheckSeconds, cfg.GatewayRecheckSeconds = 1, 60, 120, 180
+				off := false
+				cfg.Auths = map[string]Override{"b": {Enabled: &off}}
+				s := g.state.Auths["a"]
+				last := now.Add(-time.Hour)
+				s.LastBusiness, s.LastCheck, s.WatchUntil = last, last, last
+				s.Pending, s.Due = round, *now
+				interval := time.Minute
+				if round != "idle" {
+					s.Isolated, s.Held = true, true
+					s.Trigger = Trigger{Reason: "http_status", Model: "fixture", At: last}
+					if round == mismatchRecheck {
+						s.Abnormal = &Abnormal{Confirmed: last, Expected: "fixture-reference", RequestModel: "fixture"}
+						interval = 2 * time.Minute
+					} else {
+						interval = 3 * time.Minute
+					}
+				}
+				if mode == "running override" {
+					g.step()
+					nextProbe(t, d)
+				}
+				if mode != "automatic" {
+					if err := g.Act("check", "a"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := g.Act("cancel", "a"); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.Act("cancel", "a"); !errors.Is(err, ErrNoQueuedProbe) {
+					t.Fatalf("second click cancelled another round: %v", err)
+				}
+				g.Close()
+				reopened, err := Open(g.path, DefaultConfig(), h, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reopened.Close()
+				reopened.now = func() time.Time { return *now }
+				next := now.Add(interval)
+				*now = next.Add(-time.Second)
+				reopened.step()
+				view := reopened.View()
+				a := view.Auths[0]
+				if a.Running || a.CanCancel || a.Isolated != (round != "idle") || !a.LastCheck.Equal(last) || len(view.History) != 0 {
+					t.Fatalf("wrong state just before next interval: %+v", a)
+				}
+				close(d.done)
+				*now = next
+				reopened.step()
+				if p := nextProbe(t, d); p.Model != "fixture" || p.Expected != "fixture-reference" || p.ID != "a" {
+					t.Fatalf("automatic check changed target: %+v", p)
+				}
+				reopened.wg.Wait()
+			})
+		}
+	}
+}
+
+func TestNewBusinessErrorCanTriggerAfterCancellation(t *testing.T) {
+	g, _, d, now := setupGuard(t, Match)
+	g.state.Config.Default.Idle = false
+	for _, id := range []string{"first", "second"} {
+		if !g.Begin(id, "a") {
+			t.Fatalf("%s was blocked after cancelling the previous round", id)
+		}
+		g.Observe(id, "a", "fixture", 503, "", "")
+		if a := g.View().Auths[0]; a.Pending != "error" || !a.Isolated {
+			t.Fatalf("business error was ignored: %+v", a)
+		}
+		g.Complete(id)
+		if id == "first" {
+			g.step()
+			nextProbe(t, d)
+			if err := g.Act("cancel", "a"); err != nil {
+				t.Fatal(err)
+			}
+			g.wg.Wait()
+			*now = now.Add(time.Second)
+		}
+	}
+}
+
+func TestNewInFlightBusinessErrorPreemptsRescheduledGatewayRecheck(t *testing.T) {
+	g, _, _, now := setupGuard(t, Match)
+	if !g.Begin("in-flight", "a") {
+		t.Fatal("failed to start business request")
+	}
+	s := g.state.Auths["a"]
+	s.Isolated, s.Held = true, true
+	s.Trigger = Trigger{Reason: "http_status", Model: "fixture", At: now.Add(-time.Minute)}
+	s.Pending, s.Due = gatewayRecheck, now.Add(time.Minute)
+	if err := g.Act("cancel", "a"); err != nil {
+		t.Fatal(err)
+	}
+	g.Observe("in-flight", "a", "fixture", 502, "", "")
+	if a := g.View().Auths[0]; a.Pending != "error" || a.Trigger.Status != 502 || !a.Isolated {
+		t.Fatalf("business error did not preempt the scheduled check: %+v", a)
 	}
 }
