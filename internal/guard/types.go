@@ -39,15 +39,39 @@ type Result struct {
 	Overloaded     bool      `json:"-"`
 	HTTPStatus     int       `json:"http_status,omitempty"`
 	CooldownUntil  time.Time `json:"-"`
+	Samples        []Sample  `json:"samples,omitempty"`
+}
+
+type Sample struct {
+	Prompt        string `json:"prompt"`
+	Reply         string `json:"reply,omitempty"`
+	ExpectedCount int    `json:"expected_count"`
+	Accepted      bool   `json:"accepted,omitempty"`
+	ReplyRedacted bool   `json:"reply_redacted,omitempty"`
 }
 
 type Probe struct {
 	Auth
+	SamplingOptions
 	Model              string
 	Expected           string
 	Probability        float64
 	Timeout            time.Duration
 	ParallelChallenges bool
+}
+
+// Protocol is the CPA request and response format for the selected SDK API.
+func (p Probe) Protocol() string {
+	switch p.API {
+	case "responses":
+		return "openai-response"
+	case "chat_completions":
+		return "openai"
+	case "messages":
+		return "claude"
+	default:
+		return p.ProbeFormat
+	}
 }
 
 type Host interface {
@@ -106,8 +130,11 @@ type AuthState struct {
 	Due              time.Time `json:"due,omitzero"`
 	ProbeCooldown    time.Time `json:"probe_cooldown_until,omitzero"`
 	IdleSkippedAt    time.Time `json:"idle_skipped_at,omitzero"`
+	RecheckSkippedAt time.Time `json:"mismatch_recheck_cancelled_at,omitzero"`
+	GatewaySkippedAt time.Time `json:"gateway_recheck_cancelled_at,omitzero"`
 	CancelledRecheck string    `json:"cancelled_recheck,omitempty"`
 	Pending          string    `json:"pending,omitempty"`
+	ManualFrom       string    `json:"manual_from,omitempty"`
 	Retries          int       `json:"retries"`
 	GatewayFailures  int       `json:"gateway_failures,omitempty"`
 	Consecutive      int       `json:"consecutive"`

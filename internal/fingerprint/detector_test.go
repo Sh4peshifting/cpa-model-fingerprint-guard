@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +85,7 @@ func TestJSONSampleValidation(t *testing.T) {
 		status               guard.Status
 	}{
 		{"openai", `{"choices":[{"finish_reason":"stop","message":{"content":"1,2"}}]}`, "1,2", ""},
-		{"openai", `{"choices":[{"finish_reason":"length","message":{"content":"1,2"}}]}`, "", guard.Inconclusive},
+		{"openai", `{"choices":[{"finish_reason":"length","message":{"content":"1,2"}}]}`, "1,2", guard.Inconclusive},
 		{"claude", `{"stop_reason":"end_turn","content":[{"type":"text","text":"1,2"}]}`, "1,2", ""},
 		{"openai-response", `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"1,2"}]}]}`, "1,2", ""},
 		{"openai-response", `{"error":{"code":"server_is_overloaded"}}`, "", guard.Transient},
@@ -94,10 +96,10 @@ func TestJSONSampleValidation(t *testing.T) {
 	}
 }
 
-type sampleFunc func(context.Context, guard.Probe, string, []byte) (Response, error)
+type sampleFunc func(context.Context, guard.Probe, []byte, string) (Response, error)
 
-func (f sampleFunc) Sample(ctx context.Context, p guard.Probe, protocol string, body []byte) (Response, error) {
-	return f(ctx, p, protocol, body)
+func (f sampleFunc) Sample(ctx context.Context, p guard.Probe, body []byte, beta string) (Response, error) {
+	return f(ctx, p, body, beta)
 }
 
 func TestPinnedProbeWithRealReference(t *testing.T) {
@@ -107,12 +109,12 @@ func TestPinnedProbeWithRealReference(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	probe := guard.Probe{Auth: guard.Auth{ID: "a", Provider: "codex", ProbeFormat: "openai-response"}, Model: "alias", Timeout: time.Second, Probability: .9}
-	d, err := Open(t.Context(), dir, sampleFunc(func(_ context.Context, p guard.Probe, protocol string, body []byte) (Response, error) {
+	d, err := Open(t.Context(), dir, sampleFunc(func(_ context.Context, p guard.Probe, body []byte, beta string) (Response, error) {
 		var request map[string]any
 		if err := json.Unmarshal(body, &request); err != nil {
 			t.Fatal(err)
 		}
-		if p.ID != "a" || p.Model != probe.Model || protocol != "openai-response" || request["model"] != probe.Model || seen[string(body)] {
+		if p.ID != "a" || p.Model != probe.Model || p.Protocol() != "openai-response" || beta != "" || request["model"] != probe.Model || seen[string(body)] {
 			t.Fatalf("unlocked or duplicate probe: %+v", p)
 		}
 		seen[string(body)] = true
@@ -124,8 +126,72 @@ func TestPinnedProbeWithRealReference(t *testing.T) {
 	for _, target := range [][2]string{{"alias", d.Models()[0]}, {guard.ModelGPT61Sol, guard.ModelGPT61Sol}} {
 		probe.Model, probe.Expected = target[0], target[1]
 		clear(seen)
-		if got := d.Check(t.Context(), probe); len(seen) != 3 || got.Status != guard.Inconclusive {
+		if got := d.Check(t.Context(), probe); len(seen) != 3 || got.Status != guard.Inconclusive || len(got.Samples) != 3 || got.Samples[0].Prompt == "" || got.Samples[0].Reply != "1,2" || got.Samples[0].Accepted {
 			t.Fatalf("%s: samples = %d, result = %+v", probe.Model, len(seen), got)
+		}
+	}
+}
+
+func TestSDKSamplingOptionsInRequest(t *testing.T) {
+	for _, tc := range []struct {
+		api, effort, tier, wantBody, wantBeta string
+	}{
+		{"responses", "xhigh", "fast", `{"input":[{"content":"sample","role":"user"}],"model":"fixture","reasoning":{"effort":"xhigh"},"service_tier":"fast","store":false,"stream":false}`, ""},
+		{"chat_completions", "low", "flex", `{"messages":[{"content":"sample","role":"user"}],"model":"fixture","reasoning_effort":"low","service_tier":"flex","stream":false}`, ""},
+		{"messages", "none", "fast", `{"max_tokens":8192,"messages":[{"content":"sample","role":"user"}],"model":"fixture","speed":"fast","stream":false,"thinking":{"type":"disabled"}}`, "fast-mode-2026-02-01"},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			p := guard.Probe{Model: "fixture", Timeout: time.Second, SamplingOptions: guard.SamplingOptions{
+				API: tc.api, ReasoningEffort: tc.effort, ServiceTier: tc.tier,
+			}}
+			opts := lmfpd.DetectConfig{BaseURL: "https://unused.invalid", APIKey: "unused", Model: p.Model,
+				API: protocolAPI(p.Protocol()), Effort: p.ReasoningEffort, ServiceTier: p.ServiceTier, NoStream: true}
+			sampler := sampleFunc(func(_ context.Context, _ guard.Probe, body []byte, beta string) (Response, error) {
+				if string(body) != tc.wantBody || beta != tc.wantBeta {
+					t.Fatalf("body = %s, beta = %q", body, beta)
+				}
+				return Response{Status: 200}, nil
+			})
+			sampleChallenge(t.Context(), p, sampler, opts, lmfpd.Challenge{Prompt: "sample", ExpectedCount: 1})
+		})
+	}
+}
+
+func TestPartialRankingAndAuditReplies(t *testing.T) {
+	dir := os.Getenv("MFG_TEST_REFERENCE")
+	if dir == "" {
+		t.Skip("set MFG_TEST_REFERENCE to the pinned lm-detector data directory")
+	}
+	numbers := make([]string, 300)
+	for i := range numbers {
+		// Alternate between two non-overlapping ranges.
+		numbers[i] = strconv.Itoa(1 + i*7%150 + (i%2)*200)
+	}
+	const secret = "authorization: Bearer fixture-sensitive-token"
+	longReply := strings.Join(numbers, ", ")
+	var calls int
+	probe := guard.Probe{Auth: guard.Auth{ProbeFormat: "openai"}, Model: "fixture", Probability: 1, Timeout: time.Second}
+	d, err := Open(t.Context(), dir, sampleFunc(func(_ context.Context, _ guard.Probe, _ []byte, _ string) (Response, error) {
+		calls++
+		text := secret + "\n" + longReply
+		if calls == 2 {
+			text = secret
+		}
+		body := `{"choices":[{"finish_reason":"stop","message":{"content":` + strconv.Quote(text) + `}}]}`
+		return Response{Status: 200, Body: []byte(body)}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Expected = d.Models()[0]
+	got := d.Check(t.Context(), probe)
+	if got.Status != guard.Inconclusive || got.Detected == "" || got.Probability != nil || len(got.Samples) != 3 {
+		t.Fatalf("partial result = %+v", got)
+	}
+	for i, sample := range got.Samples {
+		if !sample.ReplyRedacted || strings.Contains(sample.Reply, secret) || sample.Accepted != (i != 1) ||
+			(sample.Reply != "") != (i != 1) {
+			t.Fatalf("audit sample %d is invalid: %+v", i, sample)
 		}
 	}
 }

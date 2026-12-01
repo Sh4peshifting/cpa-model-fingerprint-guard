@@ -3,6 +3,7 @@ package guard
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,11 +19,31 @@ type Policy struct {
 
 // Override distinguishes an inherited value from an explicit false or empty string.
 type Override struct {
-	Enabled *bool   `json:"enabled,omitempty" yaml:"enabled"`
-	Idle    *bool   `json:"idle,omitempty" yaml:"idle"`
-	Trigger *bool   `json:"trigger,omitempty" yaml:"trigger"`
-	Model   *string `json:"model,omitempty" yaml:"model"`
-	Expect  *string `json:"expected,omitempty" yaml:"expected"`
+	Enabled         *bool   `json:"enabled,omitempty" yaml:"enabled"`
+	Idle            *bool   `json:"idle,omitempty" yaml:"idle"`
+	Trigger         *bool   `json:"trigger,omitempty" yaml:"trigger"`
+	Model           *string `json:"model,omitempty" yaml:"model"`
+	Expect          *string `json:"expected,omitempty" yaml:"expected"`
+	SamplingOptions `yaml:",inline"`
+}
+
+type SamplingOptions struct {
+	API             string `json:"api,omitempty" yaml:"api,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty" yaml:"reasoning_effort,omitempty"`
+	ServiceTier     string `json:"service_tier,omitempty" yaml:"service_tier,omitempty"`
+}
+
+func (o SamplingOptions) validate() error {
+	if !slices.Contains([]string{"", "responses", "chat_completions", "messages"}, o.API) {
+		return errors.New("api 必须为 responses、chat_completions 或 messages")
+	}
+	if !slices.Contains([]string{"", "default", "none", "minimal", "low", "medium", "high", "xhigh", "max"}, o.ReasoningEffort) {
+		return errors.New("reasoning_effort 无效")
+	}
+	if !slices.Contains([]string{"", "default", "flex", "fast", "ultrafast"}, o.ServiceTier) {
+		return errors.New("service_tier 必须为 default、flex、fast 或 ultrafast")
+	}
+	return nil
 }
 
 func (o Override) apply(p Policy) Policy {
@@ -188,6 +209,14 @@ func (c Config) Validate() error {
 	for provider := range c.Providers {
 		if provider != strings.ToLower(provider) {
 			return errors.New("提供商 ID 必须使用小写")
+		}
+		if c.Providers[provider].SamplingOptions != (SamplingOptions{}) {
+			return errors.New("接口协议、推理强度和服务等级须按认证设置")
+		}
+	}
+	for id, override := range c.Auths {
+		if err := override.SamplingOptions.validate(); err != nil {
+			return fmt.Errorf("认证 %q: %w", id, err)
 		}
 	}
 	return nil

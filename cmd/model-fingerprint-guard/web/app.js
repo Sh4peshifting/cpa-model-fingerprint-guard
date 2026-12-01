@@ -48,7 +48,7 @@ const translations = {
 };
 const translate = value => translations[value] || value || '—';
 const localTime = value => value ? new Date(value).toLocaleString() : '—';
-const numberText = value => value == null ? '—' : value.toFixed(3);
+const probabilityText = value => value == null ? '无校准概率' : (value * 100).toFixed(2) + '%';
 const identifiedModel = result => result?.detected_class || result?.detected || '—';
 let key = '';
 let view = null;
@@ -236,7 +236,7 @@ async function connect(managementKey, automatic = false) {
     setConnected(true);
     syncNativeCooldowns();
     loginStatus('');
-    if (!automatic) byId('tab-overview').focus();
+    if (!automatic) activePageTab().focus();
   } catch (error) {
     key = '';
     view = null;
@@ -263,7 +263,11 @@ window.setInterval(() => {
   refresh().catch(error => message(error.message, true));
 }, 3000);
 window.setInterval(syncNativeCooldowns, 5000);
-const tabs = [...document.querySelectorAll('[role="tab"]')];
+const tabs = [...document.querySelectorAll('nav [role="tab"]')];
+const pageHash = tab => '#/' + tab.dataset.tab;
+function activePageTab() {
+  return tabs.find(tab => pageHash(tab) === location.hash) || tabs[0];
+}
 function openTab(tab, focus = false) {
   hideDetectionTooltip();
   tab.parentElement.dataset.activeTab = tab.dataset.tab;
@@ -277,22 +281,68 @@ function openTab(tab, focus = false) {
   updateBatchActions();
   syncNativeCooldowns();
 }
-for (const [index, tab] of tabs.entries()) {
-  tab.onclick = () => openTab(tab);
-  tab.onkeydown = event => {
-    let next;
-    switch (event.key) {
-      case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
-      case 'ArrowRight': next = (index + 1) % tabs.length; break;
-      case 'Home': next = 0; break;
-      case 'End': next = tabs.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    openTab(tabs[next], true);
-  };
+function bindTabs(tabs, activate) {
+  for (const [index, tab] of tabs.entries()) {
+    tab.onclick = () => activate(tab);
+    tab.onkeydown = event => {
+      let next;
+      switch (event.key) {
+        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+        case 'ArrowRight': next = (index + 1) % tabs.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      activate(tabs[next], true);
+    };
+  }
 }
-byId('open-history').onclick = () => openTab(byId('tab-history'), true);
+function syncPageRoute() {
+  const tab = activePageTab();
+  const hash = pageHash(tab);
+  if (location.hash !== hash) history.replaceState(history.state, '', hash);
+  openTab(tab);
+}
+function navigatePage(tab, focus = false) {
+  const hash = pageHash(tab);
+  if (location.hash !== hash) history.pushState(null, '', hash);
+  openTab(tab, focus);
+}
+bindTabs(tabs, navigatePage);
+window.addEventListener('popstate', syncPageRoute);
+window.addEventListener('hashchange', syncPageRoute);
+byId('open-history').onclick = () => navigatePage(byId('tab-history'), true);
+
+function copyPageLinkFallback(url) {
+  const control = element('textarea', null, { class: 'clipboard-buffer', readonly: '', tabindex: '-1' });
+  const previous = document.activeElement;
+  control.value = url;
+  document.body.append(control);
+  try {
+    control.select();
+    return document.execCommand('copy');
+  } finally {
+    control.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
+byId('copy-page-link').onclick = async () => {
+  const url = new URL(location.pathname, location.origin);
+  url.hash = pageHash(activePageTab());
+  try {
+    if (!navigator.clipboard) throw new Error();
+    await navigator.clipboard.writeText(url.href);
+  } catch {
+    try {
+      if (!copyPageLinkFallback(url.href)) throw new Error();
+    } catch {
+      message('无法复制链接。', true);
+      return;
+    }
+  }
+  message('已复制当前页链接');
+};
 function icon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
@@ -460,12 +510,13 @@ function credentialParts(a) {
   const actions = element('div', null, { class: 'row-actions' });
   actions.append(
     actionButton('设置', 'settings', 'settings', () => editAuth(a)),
-    actionButton('检测', 'check', 'probe', () => action('check', [a.id]), a.disabled || !a.policy.enabled || !a.probeable || a.running),
+    actionButton('检测', 'check', 'probe', () => action('check', [a.id]),
+      a.disabled || !a.policy.enabled || !a.probeable || (a.running && !['idle', 'recheck', 'gateway_recheck'].includes(a.pending))),
   );
-  if ((a.pending || a.next_recheck) && !a.running) {
+  if (a.can_cancel) {
     const cancel = actionButton('取消检测', 'cancel', 'close', () => action('cancel', [a.id]));
     if (a.pending === 'recheck' || a.pending === 'gateway_recheck' || !a.pending) {
-      cancel.title = '取消自动复检，保持隔离并等待人工处理';
+      cancel.title = '跳过本轮自动复检，从取消时重新计算复检间隔';
     }
     actions.append(cancel);
   }
@@ -662,9 +713,11 @@ function renderHistory() {
   const target = byId('history-rows');
   const rows = view.history.map(row => {
     const tr = element('tr');
-    for (const value of [localTime(row.at), row.name, translate(row.trigger.reason), row.model + ' / ' + row.expected,
-      identifiedModel(row.result), resultBadge(row.result.status), numberText(row.result.probability),
-      (row.duration_ms / 1000).toFixed(2) + ' 秒', translate(row.action)]) {
+    const details = actionButton('详情', 'history-detail', 'info', () => openHistoryDetail(row, details));
+    details.dataset.record = JSON.stringify([row.auth_id, row.at]);
+    details.setAttribute('aria-label', row.name + ' · ' + localTime(row.at) + ' · 检测详情');
+    for (const value of [localTime(row.at), row.name, translate(row.trigger.reason), resultBadge(row.result.status),
+      (row.duration_ms / 1000).toFixed(2) + ' 秒', translate(row.action), details]) {
       const cell = element('td');
       cell.append(value);
       tr.append(cell);
@@ -676,6 +729,74 @@ function renderHistory() {
   renderPagination('history', view.history_page, '条记录');
   showEmpty('history', rows, view.history_page.total);
 }
+
+const historyDialog = byId('history-dialog');
+let historyDetailRecord = '';
+let paletteRequest;
+async function drawHistoryPalette(samples) {
+  if (!samples.some(sample => sample.accepted)) return;
+  const record = historyDetailRecord;
+  paletteRequest ??= Promise.all([
+    import('./fingerprint-palette.mjs'),
+    fetch(new URL('./fingerprint-palette.json', location.href)).then(response => {
+      if (!response.ok) throw new Error('指纹色图数据无法载入');
+      return response.json();
+    }),
+  ]).catch(error => { paletteRequest = null; throw error; });
+  if (!historyDialog.open || historyDetailRecord !== record) return;
+  const [{ PALETTE_SIZE, samplePalette }, mapping] = await paletteRequest;
+  const colors = samplePalette(samples, mapping);
+  if (!colors.length) return;
+  const figure = byId('history-palette');
+  const canvas = figure.querySelector('canvas');
+  canvas.width = canvas.height = PALETTE_SIZE;
+  const ctx = canvas.getContext('2d');
+  colors.forEach((color, i) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(i % PALETTE_SIZE, Math.floor(i / PALETTE_SIZE), 1, 1);
+  });
+  figure.hidden = false;
+}
+function openHistoryDetail(row, trigger) {
+  historyDetailRecord = trigger.dataset.record;
+  const { result } = row;
+  byId('history-detail-caption').textContent = row.name + ' · ' + localTime(row.at);
+  const models = [
+    ['测试模型', row.model || '—'],
+    ['预期模型', row.expected || '—'],
+    [result.status === 'inconclusive' ? '识别模型（候选）' : '识别模型', identifiedModel(result)],
+    ['参考库内概率', probabilityText(result.probability)],
+  ];
+  byId('history-detail-models').replaceChildren(...models.flatMap(([name, value]) =>
+    [element('dt', name), element('dd', value)]));
+  const samples = result.samples || [];
+  const sampleList = byId('history-samples');
+  if (samples.length) {
+    sampleList.replaceChildren(...samples.map((sample, i) => {
+      const details = element('details', null, { class: 'history-sample' });
+      const reply = sample.reply || (sample.reply_redacted ? '回复中没有可保存的数字序列。' : '没有收到回复。');
+      details.append(element('summary', '取样 ' + (i + 1)),
+        element('h3', '提示词'), element('pre', sample.prompt),
+        element('h3', sample.reply_redacted && sample.reply ? '回复（提取的数字）' : '回复'),
+        element('pre', reply));
+      return details;
+    }));
+  } else {
+    sampleList.replaceChildren(element('p', '此记录没有保存取样。'));
+  }
+  byId('history-palette').hidden = true;
+  byId('history-palette-error').hidden = true;
+  historyDialog.showModal();
+  void drawHistoryPalette(samples).catch(() => {
+    if (historyDialog.open && historyDetailRecord === trigger.dataset.record) byId('history-palette-error').hidden = false;
+  });
+}
+byId('close-history-detail').onclick = () => historyDialog.close();
+historyDialog.addEventListener('close', () => {
+  const trigger = [...byId('history-rows').querySelectorAll('[data-record]')]
+    .find(button => button.dataset.record === historyDetailRecord);
+  (trigger || byId('history-search')).focus({ preventScroll: true });
+});
 
 function updateBatchActions() {
   const tooMany = selected.size > maxBatchSize;
@@ -817,12 +938,40 @@ const settingsGroups = {
     providers: ['提供商覆盖设置', 'json'],
   },
 };
+let settingsCategory = 0;
+const settingTabs = Object.keys(settingsGroups).map((title, i) =>
+  element('button', title, {
+    type: 'button', role: 'tab', id: 'setting-tab-' + i, 'aria-controls': 'setting-category-' + i,
+  }));
+byId('settings-categories').append(...settingTabs);
+bindTabs(settingTabs, (tab, focus) => {
+  showSettingsCategory(settingTabs.indexOf(tab));
+  if (focus) tab.focus();
+});
+function showSettingsCategory(index) {
+  settingsCategory = index;
+  for (const [i, tab] of settingTabs.entries()) {
+    const active = i === index;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    byId(tab.getAttribute('aria-controls')).hidden = !active;
+  }
+}
+function revealSettingsField(input) {
+  const category = input.closest('[data-settings-category]');
+  if (!category) return;
+  showSettingsCategory(Number(category.dataset.settingsCategory));
+  input.focus();
+}
 const settingHelp = {
   enabled: '控制检测和复检任务。全局关闭后保留当前隔离状态。',
   idle: '认证无活跃业务且达到空闲阈值时，安排例行检测。',
   trigger: '业务错误达到触发条件时，隔离该认证并安排检测。',
   model: '传给 CPA 的请求模型名，可填写该认证支持的模型别名。',
   expected: '用于比较指纹的参考库模型 ID。',
+  api: '由 CPA 按此协议接收并返回检测请求。留空时沿用该提供商的默认协议。',
+  reasoning_effort: '由 SDK 写入检测请求。支持的档位取决于所测模型。',
+  service_tier: '由 SDK 写入检测请求。可用档位取决于该提供商、模型和认证。',
   history_limit: '所有认证共用的保留上限。认证管理按仍保留的记录统计。',
   scan_seconds: '检查空闲认证和到期的不一致复检的周期。',
   idle_seconds: '距离该认证最后一次业务活动的最短等待时间。',
@@ -852,7 +1001,7 @@ const settingHelp = {
 };
 let fieldSequence = 0;
 function field(container, name, spec, value, inherit = false) {
-  const [label, type] = spec;
+  const [label, type, options] = spec;
   const id = 'setting-' + ++fieldSequence;
   const tipId = id + '-help';
   const wrapper = element('div', null, { class: 'field' });
@@ -872,6 +1021,11 @@ function field(container, name, spec, value, inherit = false) {
     if (inherit) choices.unshift(['', '继承']);
     for (const [v, text] of choices) input.append(element('option', text, { value: v }));
     input.value = value == null ? '' : String(value);
+  } else if (type === 'choice') {
+    input = element('select');
+    input.append(element('option', '沿用现有行为', { value: '' }));
+    for (const [v, text] of options) input.append(element('option', text, { value: v }));
+    input.value = value ?? '';
   } else if (type === 'json') {
     input = element('textarea', null, { rows: 4, spellcheck: 'false' });
     input.value = JSON.stringify(value ?? {}, null, 2);
@@ -913,6 +1067,7 @@ function collect(container, inherit = false) {
         default: result[name] = value.trim();
       }
     } catch {
+      revealSettingsField(input);
       throw new Error(input.labels[0].textContent + '的 JSON 格式有误。');
     }
   }
@@ -939,6 +1094,7 @@ function updateSettingsState() {
   const text = conflict ? '配置已更新，请重新载入' : dirty ? '有未保存的更改' : '';
   const status = byId('settings-state');
   if (status.textContent !== text) status.textContent = text;
+  byId('settings-actions').hidden = !dirty;
   byId('save-settings').disabled = busy || !dirty || conflict;
 }
 function drawSettings() {
@@ -947,12 +1103,19 @@ function drawSettings() {
   const container = byId('settings-fields');
   const defaults = settingsGroup('默认认证设置', policyFields, view.config.default);
   defaults.querySelector('.fields').id = 'default-fields';
-  const [general, ...groups] = Object.entries(settingsGroups).map(([title, specs]) => {
+  const groups = Object.entries(settingsGroups).map(([title, specs], i) => {
+    const category = element('div', null, {
+      id: 'setting-category-' + i, 'data-settings-category': i, role: 'tabpanel',
+      'aria-labelledby': settingTabs[i].id,
+    });
     const group = settingsGroup(title, specs, view.config);
     group.querySelector('.fields').setAttribute('data-global-fields', '');
-    return group;
+    category.append(group);
+    if (i === 0) category.append(defaults);
+    return category;
   });
-  container.replaceChildren(general, defaults, ...groups);
+  container.replaceChildren(...groups);
+  showSettingsCategory(settingsCategory);
   settingsBaseline = settingsSnapshot();
   formError('settings-error');
   updateSettingsState();
@@ -981,6 +1144,13 @@ byId('reload-settings').onclick = async () => {
 byId('settings-form').onsubmit = event => {
   event.preventDefault();
   if (!settingsDirty() || byId('save-settings').disabled) return;
+  const invalid = byId('settings-fields').querySelector('[name]:invalid');
+  if (invalid) {
+    revealSettingsField(invalid);
+    invalid.reportValidity();
+    return;
+  }
+  const submitted = settingsSnapshot();
   perform(async () => {
     const groups = document.querySelectorAll('[data-global-fields]');
     const settings = Object.assign({}, ...[...groups].map(group => collect(group)));
@@ -988,9 +1158,27 @@ byId('settings-form').onsubmit = event => {
     settings.auths = view.config.auths;
     await api('/settings', 'PUT', { revision: settingsRevision, settings });
     return { text: '全局设置已应用' };
-  }, { errorId: 'settings-error', applied: refreshed => { if (refreshed) drawSettings(); } });
+  }, {
+    errorId: 'settings-error',
+    applied: refreshed => {
+      if (refreshed) drawSettings();
+      else settingsBaseline = submitted;
+    },
+  });
 };
 const authDialog = byId('auth-dialog');
+const authSamplingFields = {
+  api: ['接口协议', 'choice', [
+    ['responses', 'OpenAI Responses'], ['chat_completions', 'OpenAI Chat Completions'], ['messages', 'Anthropic Messages'],
+  ]],
+  reasoning_effort: ['推理强度', 'choice', [
+    ['default', '模型默认'], ['none', '关闭'], ['minimal', '极低'], ['low', '低'], ['medium', '中'],
+    ['high', '高'], ['xhigh', '极高'], ['max', '最高'],
+  ]],
+  service_tier: ['服务等级', 'choice', [
+    ['default', 'Default'], ['flex', 'Flex'], ['fast', 'Fast'], ['ultrafast', 'Ultrafast'],
+  ]],
+};
 function editAuth(a) {
   if (busy) return;
   editing = { id: a.id, revision: view.revision };
@@ -998,7 +1186,9 @@ function editAuth(a) {
   formError('auth-error');
   const container = byId('auth-fields');
   container.replaceChildren();
-  for (const [name, spec] of Object.entries(policyFields)) field(container, name, spec, view.config.auths?.[a.id]?.[name], true);
+  for (const [name, spec] of Object.entries({ ...policyFields, ...authSamplingFields })) {
+    field(container, name, spec, view.config.auths?.[a.id]?.[name], true);
+  }
   authDialog.showModal();
 }
 byId('close-dialog').onclick = () => authDialog.close();
@@ -1025,4 +1215,5 @@ function tryPanelLogin() {
   const managementKey = rememberedPanelKey();
   if (managementKey) void connect(managementKey, true);
 }
+syncPageRoute();
 tryPanelLogin();

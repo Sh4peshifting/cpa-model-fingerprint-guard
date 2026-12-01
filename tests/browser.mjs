@@ -149,6 +149,14 @@ try {
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await evaluate('document.querySelector("[data-tab=settings]").click()');
   assert(await evaluate('document.getElementById("save-settings").disabled'));
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  assert.equal(await evaluate('document.querySelectorAll("#settings-fields [role=tabpanel]:not([hidden])").length'), 1);
+  await evaluate(`(() => {
+    const tab = document.getElementById('setting-tab-0');
+    tab.focus();
+    tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  })()`);
+  assert.equal(await evaluate('document.activeElement.id'), 'setting-tab-1');
   const recoveryField = '.field:has([name="gateway_recheck_seconds"])';
   const recoveryTip = `getComputedStyle(document.querySelector('${recoveryField} .field-tooltip')).visibility`;
   await hover(recoveryField + ' label');
@@ -171,12 +179,14 @@ try {
     return !document.getElementById('save-settings').disabled;
   })()`);
   assert.equal(configured, true);
+  assert(await evaluate('!document.getElementById("settings-actions").hidden && getComputedStyle(document.getElementById("settings-actions")).position === "fixed"'));
   const modelMappings = await evaluate(`document.querySelector('textarea[name="expected_models"]').value`);
   await evaluate(`(() => {
     document.querySelector('textarea[name="expected_models"]').value = '{';
     document.getElementById('save-settings').click();
   })()`);
   await until(() => evaluate('!document.getElementById("settings-error").hidden && document.getElementById("settings-error").textContent.includes("JSON 格式有误")'));
+  assert(await evaluate('!document.querySelector("[name=expected_models]").closest("[role=tabpanel]").hidden'));
   await evaluate(`(() => {
     const mappings = document.querySelector('textarea[name="expected_models"]');
     mappings.value = ${JSON.stringify(modelMappings)};
@@ -198,6 +208,17 @@ try {
   assert.equal(await evaluate(`document.querySelector('input[name="gateway_recheck_seconds"]').value`), '7200');
   assert.equal(await evaluate(`document.querySelector('select[name="parallel_challenges"]').value`), 'false');
   assert(await evaluate('document.getElementById("save-settings").disabled'));
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  await evaluate(`(() => {
+    const input = document.querySelector('[name="expected_models"]');
+    const value = input.value;
+    input.value += ' ';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (document.getElementById('settings-actions').hidden) throw new Error('save bar stayed hidden');
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
   await evaluate('document.querySelector("[data-tab=auth]").click()');
   assert.equal(await evaluate('document.querySelectorAll("#auth-cards article").length'), 2);
   await until(() => evaluate('document.querySelector("#auth-provider option[value=kimi]") !== null && cooldownDeadlines instanceof Map'));
@@ -299,29 +320,94 @@ try {
   await evaluate(`(() => {
     const row = document.querySelector('#auth-fields select[name="idle"]');
     row.value = 'false';
+    document.querySelector('#auth-fields select[name="api"]').value = 'messages';
+    document.querySelector('#auth-fields select[name="reasoning_effort"]').value = 'low';
+    document.querySelector('#auth-fields select[name="service_tier"]').value = 'fast';
     document.getElementById('auth-form').requestSubmit();
   })()`);
   await until(() => evaluate('document.getElementById("notice-text").textContent === "认证设置已保存"'));
+  await evaluate('document.querySelector("#auth-rows [data-control=settings]").click()');
+  assert.deepEqual(await evaluate('["api", "reasoning_effort", "service_tier"].map(name => document.querySelector("#auth-fields select[name=" + name + "]").value)'), ['messages', 'low', 'fast']);
+  await evaluate('document.getElementById("close-dialog").click()');
   await evaluate('document.querySelector("#auth-rows [data-control=cancel]").click()');
   await until(() => evaluate('document.getElementById("notice-text").textContent === "已取消检测"'));
   assert(await evaluate('!document.querySelector("#auth-rows [data-control=cancel], #auth-rows .badge.pending")'));
-  assert(await evaluate('document.querySelector("#auth-rows .badge.isolated")'));
-  assert.match(await evaluate('document.querySelector("#auth-rows .auth-status").textContent'), /待人工处理/);
+  assert(await evaluate('!document.querySelector("#auth-rows .badge.isolated")'));
   await evaluate('document.querySelector("[data-tab=history]").click()');
   assert.deepEqual(await evaluate('["match", "transient"].map(status => document.getElementById("history-filter").querySelector("option[value=" + status + "]").textContent)'), ['一致', '失败']);
-  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#history thead th")).slice(3, 5).map(cell => cell.textContent)'),
-    ['测试 / 预期模型', '识别模型']);
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#history thead th")).map(cell => cell.textContent)'),
+    ['检测时间', '认证文件', '触发原因', '结果', '耗时', '处理结果', '详情']);
   assert(await evaluate('document.getElementById("history-rows").textContent.includes("证据不足")'));
-  assert.equal(await evaluate('document.querySelector("#history thead th:nth-child(7)").textContent'), '概率');
-  assert.equal(await evaluate('document.querySelector("#history-rows tr").cells[6].textContent'), '—');
+  await evaluate('document.getElementById("history-filter").value = "inconclusive"; document.getElementById("history-filter").onchange()');
+  await until(() => evaluate('[...document.querySelectorAll("#history-rows tr")].every(row => row.cells[3].textContent === "证据不足")'));
+  await evaluate('document.querySelector("#history-rows [data-control=history-detail]").click()');
+  assert.match(await evaluate('document.querySelector("#history-detail-models dd:last-child").textContent'), /%$/);
+  await until(async () => {
+    const error = await evaluate("document.getElementById('history-palette-error').hidden");
+    assert(error, 'Fingerprint palette could not load');
+    return evaluate('!document.getElementById("history-palette").hidden');
+  });
+  assert(await evaluate(`(() => {
+    const models = document.getElementById('history-detail-models');
+    const samples = [...document.querySelectorAll('#history-samples details')];
+    const canvas = document.querySelector('#history-palette canvas');
+    const pixels = canvas.getContext('2d').getImageData(0, 0, 12, 12).data;
+    const colors = new Set(Array.from({ length: 144 }, (_, i) => String(pixels.slice(i*4, i*4+4))));
+    return models.textContent.includes('识别模型（候选）') && models.querySelectorAll('dd')[2].textContent !== '—'
+      && /%$/.test(models.querySelectorAll('dd')[3].textContent)
+      && samples.length === 3 && samples.every(sample => !sample.open && sample.querySelector('pre').textContent.length > 80)
+      && canvas.width === 12 && canvas.height === 12 && colors.size > 3;
+  })()`));
+  await evaluate('document.querySelector("#history-samples summary").click()');
+  assert(await evaluate('document.querySelector("#history-samples details").open'));
+  await evaluate('document.getElementById("close-history-detail").click()');
   await useSingleItemPages('history');
   assert.equal(await evaluate('document.querySelectorAll("#history-rows tr").length'), 1);
   await evaluate('document.getElementById("history-next").click()');
   await until(() => evaluate('document.getElementById("history-page-number").textContent.startsWith("第 2 /")'));
   assert.equal(await evaluate('document.querySelectorAll("#history-rows tr").length'), 1);
   assert(await evaluate('localStorage.length === 0 && sessionStorage.length === 0'));
+  const basePage = new URL('/healthz', pluginURL).href;
+  const pages = ['overview', 'auth', 'settings', 'history'];
+  const isPage = page => evaluate(`location.hash === '#/${page}'
+    && document.querySelector('#tab-${page}')?.getAttribute('aria-selected') === 'true'
+    && !document.getElementById('${page}').hidden
+    && document.querySelectorAll('#workspace > [role=tabpanel]:not([hidden])').length === 1`);
+  for (const page of pages) {
+    await send('Page.navigate', { url: basePage });
+    await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));
+    await send('Page.navigate', { url: `${pluginURL}#/${page}` });
+    await until(() => isPage(page));
+    await evaluate(manualLogin);
+    await until(() => evaluate('!document.getElementById("workspace").hidden'));
+    assert(await isPage(page));
+    await evaluate('window.routeReloadMarker = true');
+    await send('Page.reload', {});
+    await until(() => evaluate('document.readyState === "complete" && !window.routeReloadMarker'));
+    assert(await isPage(page), `Reloaded ${page}`);
+  }
+  await evaluate(manualLogin);
+  await until(() => evaluate('!document.getElementById("workspace").hidden'));
+  for (const page of pages) {
+    await evaluate(`document.getElementById('tab-${page}').click()`);
+    assert(await isPage(page));
+  }
+  const navigation = await send('Page.getNavigationHistory', {});
+  for (const [step, page] of [[-1, 'settings'], [-2, 'auth'], [-1, 'settings'], [0, 'history']]) {
+    await send('Page.navigateToHistoryEntry', { entryId: navigation.entries[navigation.currentIndex + step].id });
+    await until(() => isPage(page));
+  }
+  await send('Browser.grantPermissions', {
+    origin: new URL(pluginURL).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+  });
+  await evaluate('document.getElementById("copy-page-link").click()');
+  await until(() => evaluate('document.getElementById("notice-text").textContent === "已复制当前页链接"'));
+  assert.equal(await evaluate('navigator.clipboard.readText()'), pluginURL + '#/history');
+  await evaluate('location.hash = "#/unknown"');
+  await until(() => isPage('overview'));
+  console.log('Chromium: all four hash routes opened directly, survived reload, and supported back/forward and clipboard');
   // Use a same-origin host page for the parent. The plugin's policy blocks nested frames.
-  await send('Page.navigate', { url: new URL('/healthz', pluginURL).href });
+  await send('Page.navigate', { url: basePage });
   await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));
   await evaluate(`(() => {
     const frame = document.createElement('iframe');
@@ -377,6 +463,11 @@ try {
   const validRecord = panelRecord(host, remembered);
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));
+  await pluginFrame("doc.getElementById('tab-settings').click()");
+  assert(await pluginFrame("doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
+  assert.equal(await evaluate('location.href'), basePage);
+  await pluginFrame("doc.defaultView.location.reload()");
+  await until(() => pluginFrame(workspaceOpen + " && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert(await pluginFrame("doc.getElementById('key').value === ''"));
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));
@@ -395,7 +486,7 @@ try {
     const accessOrigin = new URL(process.argv[3]);
     const protectedURL = new URL(pluginPath, accessOrigin).href;
     await send('Page.navigate', { url: protectedURL });
-    await until(() => evaluate(`location.href === ${JSON.stringify(protectedURL)} && document.readyState === 'complete'`));
+    await until(() => evaluate(`location.href === ${JSON.stringify(protectedURL + '#/overview')} && document.readyState === 'complete'`));
     await evaluate(manualLogin);
     await until(() => evaluate('!document.getElementById("login-status").hidden'));
     assert(await evaluate('document.getElementById("workspace").hidden'));

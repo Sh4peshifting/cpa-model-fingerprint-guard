@@ -97,6 +97,10 @@
     <path d="M18 6 6 18"/>
     <path d="m6 6 12 12"/>
   </symbol>
+  <symbol id="icon-link" viewBox="0 0 24 24">
+    <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7"/>
+    <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7"/>
+  </symbol>
 </svg>
 <main>
   <div class="login-page" id="login-page">
@@ -117,6 +121,7 @@
       <span class="brand-icon"><svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg></span>
       <div><h1>模型指纹守卫</h1><p>CLIProxyAPI 认证检测与调度隔离</p></div>
     </div>
+    <button type="button" id="copy-page-link"><svg class="icon" aria-hidden="true"><use href="#icon-link"></use></svg>复制当前页链接</button>
   </header>
   <div class="notice" id="notice" hidden>
     <span class="notice-icon" id="notice-icon" aria-hidden="true"></span>
@@ -182,10 +187,11 @@
       </div>
     </section>
     <section id="settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
-      <form id="settings-form">
+      <form id="settings-form" novalidate>
         <p class="settings-intro">单认证设置优先于提供商设置。全局关闭会停止创建检测任务。</p>
+        <div id="settings-categories" class="settings-categories" role="tablist" aria-label="设置分类"></div>
         <div id="settings-fields" class="settings-groups"></div>
-        <div class="settings-actions panel">
+        <div id="settings-actions" class="settings-actions panel" hidden>
           <p class="form-error" id="settings-error" role="alert" hidden></p>
           <p id="settings-state" role="status"></p>
           <button id="reload-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>重新载入</button>
@@ -200,7 +206,7 @@
       </div>
       <p class="collection-tools" id="history-count" role="status"></p>
       <div id="history-table" class="table-wrap" role="region" aria-label="检测记录列表" tabindex="0"><table>
-        <thead><tr><th scope="col">检测时间</th><th scope="col">认证文件</th><th scope="col">触发原因</th><th scope="col">测试 / 预期模型</th><th scope="col">识别模型</th><th scope="col">结果</th><th scope="col">概率</th><th scope="col">耗时</th><th scope="col">处理结果</th></tr></thead>
+        <thead><tr><th scope="col">检测时间</th><th scope="col">认证文件</th><th scope="col">触发原因</th><th scope="col">结果</th><th scope="col">耗时</th><th scope="col">处理结果</th><th scope="col">详情</th></tr></thead>
         <tbody id="history-rows"></tbody>
       </table></div>
       <div id="history-empty" hidden></div>
@@ -228,6 +234,20 @@
   </div>
 </div>
 <div id="detection-tooltip" class="detection-tooltip" role="tooltip" hidden></div>
+<dialog id="history-dialog" aria-labelledby="history-dialog-title">
+  <h2 id="history-dialog-title">检测详情</h2>
+  <p id="history-detail-caption"></p>
+  <div class="history-detail-summary">
+    <dl class="auth-detail-rows" id="history-detail-models"></dl>
+    <figure id="history-palette" hidden>
+      <canvas role="img" aria-label="本次样本的 12 × 12 指纹色图"></canvas>
+      <figcaption>指纹色图</figcaption>
+    </figure>
+  </div>
+  <p id="history-palette-error" role="status" hidden>指纹色图暂时无法载入。</p>
+  <div id="history-samples"></div>
+  <div class="dialog-actions"><button type="button" id="close-history-detail" autofocus>关闭</button></div>
+</dialog>
 <dialog id="details-dialog" aria-labelledby="details-name">
   <h2 id="details-name"></h2>
   <dl class="auth-detail-rows" id="auth-detail-rows"></dl>

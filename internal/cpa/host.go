@@ -112,8 +112,8 @@ func nativeFormat(provider, kind string) string {
 	}
 }
 
-func (h *Host) Sample(ctx context.Context, p guard.Probe, protocol string, body []byte) (fingerprint.Response, error) {
-	if !h.native.Load() || p.ID == "" || p.Model == "" || p.ProbeFormat == "" || p.ProbeFormat != protocol {
+func (h *Host) Sample(ctx context.Context, p guard.Probe, body []byte, anthropicBeta string) (fingerprint.Response, error) {
+	if !h.native.Load() || p.ID == "" || p.Model == "" || p.ProbeFormat == "" {
 		return fingerprint.Response{}, guard.ErrUnavailable
 	}
 	auths, err := h.List(ctx)
@@ -122,7 +122,7 @@ func (h *Host) Sample(ctx context.Context, p guard.Probe, protocol string, body 
 	}
 	var valid bool
 	for _, a := range auths {
-		if a.ID == p.ID && a.Version == p.Version && a.Provider == p.Provider && !a.Disabled && a.Probeable {
+		if a.ID == p.ID && a.Version == p.Version && a.Provider == p.Provider && a.ProbeFormat == p.ProbeFormat && !a.Disabled && a.Probeable {
 			if a.CooldownUntil.After(time.Now()) {
 				return fingerprint.Response{CooldownUntil: a.CooldownUntil}, guard.ErrUnavailable
 			}
@@ -133,9 +133,14 @@ func (h *Host) Sample(ctx context.Context, p guard.Probe, protocol string, body 
 	if !valid {
 		return fingerprint.Response{}, guard.ErrUnavailable
 	}
+	protocol := p.Protocol()
+	headers := http.Header{probeHeader: []string{h.marker}}
+	if protocol == "claude" && anthropicBeta != "" {
+		headers.Set("Anthropic-Beta", anthropicBeta)
+	}
 	req := pluginapi.HostModelExecutionRequest{
 		EntryProtocol: protocol, ExitProtocol: protocol, Model: p.Model,
-		Body: body, Headers: http.Header{probeHeader: []string{h.marker}},
+		Body: body, Headers: headers,
 		ForcedProvider: p.Provider, AuthID: p.ID,
 	}
 	var result pluginapi.HostModelExecutionResponse
