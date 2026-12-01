@@ -190,6 +190,7 @@ function setConnected(connected) {
   byId('login-page').hidden = connected;
   byId('page-header').hidden = !connected;
   byId('workspace').hidden = !connected;
+  updateSettingsState();
 }
 function loginStatus(text, bad = false) {
   const status = byId('login-status');
@@ -278,6 +279,7 @@ function openTab(tab, focus = false) {
     peer.tabIndex = active ? 0 : -1;
   }
   if (focus) tab.focus();
+  updateSettingsState();
   updateBatchActions();
   syncNativeCooldowns();
 }
@@ -1102,13 +1104,19 @@ function settingsSnapshot() {
 function settingsDirty() {
   return settingsBaseline !== null && settingsSnapshot() !== settingsBaseline;
 }
+const settingsActions = byId('settings-actions');
+const settingsForm = byId('settings-form');
+new ResizeObserver(() => {
+  settingsForm.style.setProperty('--settings-actions-height', settingsActions.offsetHeight + 'px');
+}).observe(settingsActions);
+
 function updateSettingsState() {
   const dirty = settingsDirty();
   const conflict = dirty && view?.revision !== settingsRevision;
   const text = conflict ? '配置已更新，请重新载入' : dirty ? '有未保存的更改' : '';
   const status = byId('settings-state');
   if (status.textContent !== text) status.textContent = text;
-  byId('settings-actions').hidden = !dirty;
+  settingsActions.hidden = !dirty || byId('settings').hidden || byId('workspace').hidden;
   byId('save-settings').disabled = busy || !dirty || conflict;
 }
 function drawSettings() {

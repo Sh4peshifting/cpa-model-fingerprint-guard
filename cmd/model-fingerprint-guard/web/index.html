@@ -191,12 +191,6 @@
         <p class="settings-intro">单认证设置优先于提供商设置。全局关闭会停止创建检测任务。</p>
         <div id="settings-categories" class="settings-categories" role="tablist" aria-label="设置分类"></div>
         <div id="settings-fields" class="settings-groups"></div>
-        <div id="settings-actions" class="settings-actions panel" hidden>
-          <p class="form-error" id="settings-error" role="alert" hidden></p>
-          <p id="settings-state" role="status"></p>
-          <button id="reload-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>重新载入</button>
-          <button class="primary" id="save-settings" disabled>保存并应用</button>
-        </div>
       </form>
     </section>
     <section id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden>
@@ -219,6 +213,12 @@
     </section>
   </div>
 </main>
+<div id="settings-actions" class="settings-actions panel" role="group" aria-label="检测设置操作" hidden>
+  <p class="form-error" id="settings-error" role="alert" hidden></p>
+  <p id="settings-state" role="status"></p>
+  <button id="reload-settings" class="ghost" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>重新载入</button>
+  <button class="primary" id="save-settings" type="submit" form="settings-form" disabled>保存并应用</button>
+</div>
 <div class="batch-actions" id="batch-actions" role="toolbar" aria-label="认证批量操作" hidden>
   <div class="batch-group">
     <b id="selected-count" role="status"></b>

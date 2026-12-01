@@ -193,6 +193,34 @@ try {
   })()`);
   assert.equal(configured, true);
   assert(await evaluate('!document.getElementById("settings-actions").hidden && getComputedStyle(document.getElementById("settings-actions")).position === "fixed"'));
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 600, deviceScaleFactor: 1, mobile: true });
+  await evaluate('scrollTo(0, 0)');
+  const measureDock = `(() => {
+    const dock = document.getElementById('settings-actions');
+    const { left, right, top, bottom } = dock.getBoundingClientRect();
+    return { top, bottom: innerHeight - bottom, inside: left >= 0 && right <= innerWidth };
+  })()`;
+  const beforeScroll = await until(async () => {
+    const bounds = await evaluate(measureDock);
+    return Math.abs(bounds.bottom - 12) < 1 && bounds.inside && bounds;
+  });
+  assert(await evaluate(`(() => {
+    const tabs = [...document.querySelectorAll('#settings-categories button')];
+    return tabs.length === 6 && tabs[0].offsetTop === tabs[2].offsetTop && tabs[3].offsetTop > tabs[2].offsetTop
+      && getComputedStyle(document.getElementById('setting-tab-1'), '::after').height === '2px';
+  })()`));
+  await evaluate('scrollTo(0, document.documentElement.scrollHeight)');
+  await until(() => evaluate('scrollY > 100'));
+  assert.deepEqual(await evaluate(measureDock), beforeScroll, 'Save bar stays fixed while scrolling');
+  assert(await evaluate(`document.querySelector('[name="jitter_seconds"]').getBoundingClientRect().bottom
+    < document.getElementById('settings-actions').getBoundingClientRect().top`));
+  await evaluate('document.getElementById("tab-overview").click()');
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  await evaluate('document.getElementById("tab-settings").click()');
+  assert(await evaluate('!document.getElementById("settings-actions").hidden'));
+  await send('Emulation.clearDeviceMetricsOverride');
+  await emulateTheme('light');
   const modelMappings = await evaluate(`document.querySelector('textarea[name="expected_models"]').value`);
   await evaluate(`(() => {
     document.querySelector('textarea[name="expected_models"]').value = '{';
@@ -485,6 +513,24 @@ try {
   await pluginFrame("(doc.defaultView.routeReloadMarker = true, doc.defaultView.location.reload())");
   await until(() => pluginFrame(workspaceOpen + " && !doc.defaultView.routeReloadMarker && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert(await pluginFrame("doc.getElementById('key').value === ''"));
+  await evaluate(`(() => {
+    const frame = document.getElementById('theme-fixture');
+    frame.width = '375';
+    frame.height = '480';
+    frame.hidden = false;
+  })()`);
+  await pluginFrame(`(() => {
+    const input = doc.querySelector('[name="history_limit"]');
+    input.value = Number(input.value) + 1;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const dockInFrame = `(() => {
+    const dock = doc.getElementById('settings-actions');
+    return !dock.hidden && Math.abs(doc.defaultView.innerHeight - dock.getBoundingClientRect().bottom - 12) < 1;
+  })()`;
+  await until(() => pluginFrame(dockInFrame));
+  await pluginFrame('doc.defaultView.scrollTo(0, doc.documentElement.scrollHeight)');
+  await until(() => pluginFrame('doc.defaultView.scrollY > 100 && ' + dockInFrame));
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));
   assert(await evaluate(`localStorage.length === 2 && localStorage.getItem('isLoggedIn') === 'true'
