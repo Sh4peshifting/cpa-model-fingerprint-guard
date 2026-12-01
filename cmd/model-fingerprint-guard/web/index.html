@@ -182,10 +182,11 @@
       </div>
     </section>
     <section id="settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
-      <form id="settings-form">
+      <form id="settings-form" novalidate>
         <p class="settings-intro">单认证设置优先于提供商设置。全局关闭会停止创建检测任务。</p>
+        <div id="settings-categories" class="settings-categories" role="tablist" aria-label="设置分类"></div>
         <div id="settings-fields" class="settings-groups"></div>
-        <div class="settings-actions panel">
+        <div id="settings-actions" class="settings-actions panel" hidden>
           <p class="form-error" id="settings-error" role="alert" hidden></p>
           <p id="settings-state" role="status"></p>
           <button id="reload-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>重新载入</button>

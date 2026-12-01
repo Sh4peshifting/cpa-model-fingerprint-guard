@@ -149,6 +149,14 @@ try {
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await evaluate('document.querySelector("[data-tab=settings]").click()');
   assert(await evaluate('document.getElementById("save-settings").disabled'));
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  assert.equal(await evaluate('document.querySelectorAll("#settings-fields [role=tabpanel]:not([hidden])").length'), 1);
+  await evaluate(`(() => {
+    const tab = document.getElementById('setting-tab-0');
+    tab.focus();
+    tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  })()`);
+  assert.equal(await evaluate('document.activeElement.id'), 'setting-tab-1');
   const recoveryField = '.field:has([name="gateway_recheck_seconds"])';
   const recoveryTip = `getComputedStyle(document.querySelector('${recoveryField} .field-tooltip')).visibility`;
   await hover(recoveryField + ' label');
@@ -171,12 +179,14 @@ try {
     return !document.getElementById('save-settings').disabled;
   })()`);
   assert.equal(configured, true);
+  assert(await evaluate('!document.getElementById("settings-actions").hidden && getComputedStyle(document.getElementById("settings-actions")).position === "fixed"'));
   const modelMappings = await evaluate(`document.querySelector('textarea[name="expected_models"]').value`);
   await evaluate(`(() => {
     document.querySelector('textarea[name="expected_models"]').value = '{';
     document.getElementById('save-settings').click();
   })()`);
   await until(() => evaluate('!document.getElementById("settings-error").hidden && document.getElementById("settings-error").textContent.includes("JSON 格式有误")'));
+  assert(await evaluate('!document.querySelector("[name=expected_models]").closest("[role=tabpanel]").hidden'));
   await evaluate(`(() => {
     const mappings = document.querySelector('textarea[name="expected_models"]');
     mappings.value = ${JSON.stringify(modelMappings)};
@@ -198,6 +208,17 @@ try {
   assert.equal(await evaluate(`document.querySelector('input[name="gateway_recheck_seconds"]').value`), '7200');
   assert.equal(await evaluate(`document.querySelector('select[name="parallel_challenges"]').value`), 'false');
   assert(await evaluate('document.getElementById("save-settings").disabled'));
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  await evaluate(`(() => {
+    const input = document.querySelector('[name="expected_models"]');
+    const value = input.value;
+    input.value += ' ';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (document.getElementById('settings-actions').hidden) throw new Error('save bar stayed hidden');
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
   await evaluate('document.querySelector("[data-tab=auth]").click()');
   assert.equal(await evaluate('document.querySelectorAll("#auth-cards article").length'), 2);
   await until(() => evaluate('document.querySelector("#auth-provider option[value=kimi]") !== null && cooldownDeadlines instanceof Map'));
@@ -299,9 +320,15 @@ try {
   await evaluate(`(() => {
     const row = document.querySelector('#auth-fields select[name="idle"]');
     row.value = 'false';
+    document.querySelector('#auth-fields select[name="api"]').value = 'messages';
+    document.querySelector('#auth-fields select[name="reasoning_effort"]').value = 'low';
+    document.querySelector('#auth-fields select[name="service_tier"]').value = 'fast';
     document.getElementById('auth-form').requestSubmit();
   })()`);
   await until(() => evaluate('document.getElementById("notice-text").textContent === "认证设置已保存"'));
+  await evaluate('document.querySelector("#auth-rows [data-control=settings]").click()');
+  assert.deepEqual(await evaluate('["api", "reasoning_effort", "service_tier"].map(name => document.querySelector("#auth-fields select[name=" + name + "]").value)'), ['messages', 'low', 'fast']);
+  await evaluate('document.getElementById("close-dialog").click()');
   await evaluate('document.querySelector("#auth-rows [data-control=cancel]").click()');
   await until(() => evaluate('document.getElementById("notice-text").textContent === "已取消检测"'));
   assert(await evaluate('!document.querySelector("#auth-rows [data-control=cancel], #auth-rows .badge.pending")'));

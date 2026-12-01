@@ -55,6 +55,8 @@
 | `retry_seconds`、`max_retry_seconds`、`max_retries`、`jitter_seconds` | 指数退避、重试上限和随机抖动 |
 | `overload_limit`、`overload_pause_seconds`、`history_limit` | 过载保护门槛、暂停时长和历史条数 |
 
+“检测设置”按类别切换。更改在各标签间保留，页面仅在有未保存的更改时显示“重新载入”和“保存并应用”。
+
 在“认证管理 → 设置”中可以为单个认证选择接口协议（Responses、Chat Completions 或 Messages）、推理强度和服务等级。留空时沿用该提供商的原有协议，并省略未设置的推理和服务参数。可用档位由 CPA 的协议转译和上游模型决定。
 
 预期模型应选择参考库的规范 ID。业务恢复复检固定使用触发隔离的 Auth ID 和业务请求模型，匹配该模型的预期指纹后才自动解除隔离。模型别名通过 `expected_models` 指定预期指纹。SDK 的排名分数不是概率，参考库内校准概率也无法证明库外模型的身份。

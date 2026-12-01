@@ -544,22 +544,34 @@ dialog::backdrop { background: rgb(21 20 18 / .52); }
 .form-error { margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--error-bg); color: var(--error-text); }
 
 .settings-intro { margin-bottom: 12px; }
-.settings-groups { display: grid; gap: 12px; }
+.settings-categories { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.settings-categories button { min-height: 36px; }
+.settings-categories button[aria-selected="true"] {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--surface);
+}
+.settings-groups [role="tabpanel"] { display: grid; gap: 12px; }
 .settings-group { margin: 0; padding: 10px clamp(12px, 2vw, 20px) 18px; }
 .settings-group legend { padding-inline: 8px; font-size: 15px; }
 .settings-group .fields { margin: 0; }
 .settings-actions {
-  position: sticky;
+  position: fixed;
   z-index: 1;
-  bottom: 12px;
+  inset: auto clamp(16px, 3vw, 40px) max(12px, env(safe-area-inset-bottom));
+  max-width: 1360px;
+  margin-inline: auto;
   display: flex;
   justify-content: flex-end;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 16px;
   padding: 10px 12px;
   background: var(--floating);
+}
+#settings-form:has(#settings-actions:not([hidden])) { padding-bottom: 96px; }
+@media (max-width: 460px) {
+  #settings-form:has(#settings-actions:not([hidden])) { padding-bottom: 140px; }
 }
 #settings-state { margin-inline-end: auto; font-size: 13px; }
 #settings-state:empty { display: none; }

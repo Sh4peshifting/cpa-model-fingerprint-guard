@@ -263,7 +263,7 @@ window.setInterval(() => {
   refresh().catch(error => message(error.message, true));
 }, 3000);
 window.setInterval(syncNativeCooldowns, 5000);
-const tabs = [...document.querySelectorAll('[role="tab"]')];
+const tabs = [...document.querySelectorAll('nav [role="tab"]')];
 function openTab(tab, focus = false) {
   hideDetectionTooltip();
   tab.parentElement.dataset.activeTab = tab.dataset.tab;
@@ -277,21 +277,24 @@ function openTab(tab, focus = false) {
   updateBatchActions();
   syncNativeCooldowns();
 }
-for (const [index, tab] of tabs.entries()) {
-  tab.onclick = () => openTab(tab);
-  tab.onkeydown = event => {
-    let next;
-    switch (event.key) {
-      case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
-      case 'ArrowRight': next = (index + 1) % tabs.length; break;
-      case 'Home': next = 0; break;
-      case 'End': next = tabs.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    openTab(tabs[next], true);
-  };
+function bindTabs(tabs, activate) {
+  for (const [index, tab] of tabs.entries()) {
+    tab.onclick = () => activate(tab);
+    tab.onkeydown = event => {
+      let next;
+      switch (event.key) {
+        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+        case 'ArrowRight': next = (index + 1) % tabs.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      activate(tabs[next], true);
+    };
+  }
 }
+bindTabs(tabs, openTab);
 byId('open-history').onclick = () => openTab(byId('tab-history'), true);
 function icon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
@@ -888,6 +891,31 @@ const settingsGroups = {
     providers: ['提供商覆盖设置', 'json'],
   },
 };
+let settingsCategory = 0;
+const settingTabs = Object.keys(settingsGroups).map((title, i) =>
+  element('button', title, {
+    type: 'button', role: 'tab', id: 'setting-tab-' + i, 'aria-controls': 'setting-category-' + i,
+  }));
+byId('settings-categories').append(...settingTabs);
+bindTabs(settingTabs, (tab, focus) => {
+  showSettingsCategory(settingTabs.indexOf(tab));
+  if (focus) tab.focus();
+});
+function showSettingsCategory(index) {
+  settingsCategory = index;
+  for (const [i, tab] of settingTabs.entries()) {
+    const active = i === index;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    byId(tab.getAttribute('aria-controls')).hidden = !active;
+  }
+}
+function revealSettingsField(input) {
+  const category = input.closest('[data-settings-category]');
+  if (!category) return;
+  showSettingsCategory(Number(category.dataset.settingsCategory));
+  input.focus();
+}
 const settingHelp = {
   enabled: '控制检测和复检任务。全局关闭后保留当前隔离状态。',
   idle: '认证无活跃业务且达到空闲阈值时，安排例行检测。',
@@ -992,6 +1020,7 @@ function collect(container, inherit = false) {
         default: result[name] = value.trim();
       }
     } catch {
+      revealSettingsField(input);
       throw new Error(input.labels[0].textContent + '的 JSON 格式有误。');
     }
   }
@@ -1018,6 +1047,7 @@ function updateSettingsState() {
   const text = conflict ? '配置已更新，请重新载入' : dirty ? '有未保存的更改' : '';
   const status = byId('settings-state');
   if (status.textContent !== text) status.textContent = text;
+  byId('settings-actions').hidden = !dirty;
   byId('save-settings').disabled = busy || !dirty || conflict;
 }
 function drawSettings() {
@@ -1026,12 +1056,19 @@ function drawSettings() {
   const container = byId('settings-fields');
   const defaults = settingsGroup('默认认证设置', policyFields, view.config.default);
   defaults.querySelector('.fields').id = 'default-fields';
-  const [general, ...groups] = Object.entries(settingsGroups).map(([title, specs]) => {
+  const groups = Object.entries(settingsGroups).map(([title, specs], i) => {
+    const category = element('div', null, {
+      id: 'setting-category-' + i, 'data-settings-category': i, role: 'tabpanel',
+      'aria-labelledby': settingTabs[i].id,
+    });
     const group = settingsGroup(title, specs, view.config);
     group.querySelector('.fields').setAttribute('data-global-fields', '');
-    return group;
+    category.append(group);
+    if (i === 0) category.append(defaults);
+    return category;
   });
-  container.replaceChildren(general, defaults, ...groups);
+  container.replaceChildren(...groups);
+  showSettingsCategory(settingsCategory);
   settingsBaseline = settingsSnapshot();
   formError('settings-error');
   updateSettingsState();
@@ -1060,6 +1097,13 @@ byId('reload-settings').onclick = async () => {
 byId('settings-form').onsubmit = event => {
   event.preventDefault();
   if (!settingsDirty() || byId('save-settings').disabled) return;
+  const invalid = byId('settings-fields').querySelector('[name]:invalid');
+  if (invalid) {
+    revealSettingsField(invalid);
+    invalid.reportValidity();
+    return;
+  }
+  const submitted = settingsSnapshot();
   perform(async () => {
     const groups = document.querySelectorAll('[data-global-fields]');
     const settings = Object.assign({}, ...[...groups].map(group => collect(group)));
@@ -1067,7 +1111,13 @@ byId('settings-form').onsubmit = event => {
     settings.auths = view.config.auths;
     await api('/settings', 'PUT', { revision: settingsRevision, settings });
     return { text: '全局设置已应用' };
-  }, { errorId: 'settings-error', applied: refreshed => { if (refreshed) drawSettings(); } });
+  }, {
+    errorId: 'settings-error',
+    applied: refreshed => {
+      if (refreshed) drawSettings();
+      else settingsBaseline = submitted;
+    },
+  });
 };
 const authDialog = byId('auth-dialog');
 const authSamplingFields = {
