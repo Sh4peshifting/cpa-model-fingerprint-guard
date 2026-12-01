@@ -441,15 +441,10 @@ try {
     await send('Page.navigateToHistoryEntry', { entryId: navigation.entries[navigation.currentIndex + step].id });
     await until(() => isPage(page));
   }
-  await send('Browser.grantPermissions', {
-    origin: new URL(pluginURL).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
-  });
-  await evaluate('document.getElementById("copy-page-link").click()');
-  await until(() => evaluate('document.getElementById("notice-text").textContent === "已复制当前页链接"'));
-  assert.equal(await evaluate('navigator.clipboard.readText()'), pluginURL + '#/history');
+  assert(await evaluate('!document.getElementById("copy-page-link")'));
   await evaluate('location.hash = "#/unknown"');
   await until(() => isPage('overview'));
-  console.log('Chromium: all four hash routes opened directly, survived reload, and supported back/forward and clipboard');
+  console.log('Chromium: all four hash routes opened directly and supported reload and back/forward');
   // Use a same-origin host page for the parent. The plugin's policy blocks nested frames.
   await send('Page.navigate', { url: basePage });
   await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));

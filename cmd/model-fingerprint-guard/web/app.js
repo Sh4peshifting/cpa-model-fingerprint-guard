@@ -316,35 +316,6 @@ window.addEventListener('popstate', syncPageRoute);
 window.addEventListener('hashchange', syncPageRoute);
 byId('open-history').onclick = () => navigatePage(byId('tab-history'), true);
 
-function copyPageLinkFallback(url) {
-  const control = element('textarea', null, { class: 'clipboard-buffer', readonly: '', tabindex: '-1' });
-  const previous = document.activeElement;
-  control.value = url;
-  document.body.append(control);
-  try {
-    control.select();
-    return document.execCommand('copy');
-  } finally {
-    control.remove();
-    previous?.focus({ preventScroll: true });
-  }
-}
-byId('copy-page-link').onclick = async () => {
-  const url = new URL(location.pathname, location.origin);
-  url.hash = pageHash(activePageTab());
-  try {
-    if (!navigator.clipboard) throw new Error();
-    await navigator.clipboard.writeText(url.href);
-  } catch {
-    try {
-      if (!copyPageLinkFallback(url.href)) throw new Error();
-    } catch {
-      message('无法复制链接。', true);
-      return;
-    }
-  }
-  message('已复制当前页链接');
-};
 function icon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
