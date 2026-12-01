@@ -367,8 +367,47 @@ try {
   await until(() => evaluate('document.getElementById("history-page-number").textContent.startsWith("第 2 /")'));
   assert.equal(await evaluate('document.querySelectorAll("#history-rows tr").length'), 1);
   assert(await evaluate('localStorage.length === 0 && sessionStorage.length === 0'));
+  const basePage = new URL('/healthz', pluginURL).href;
+  const pages = ['overview', 'auth', 'settings', 'history'];
+  const isPage = page => evaluate(`location.hash === '#/${page}'
+    && document.querySelector('#tab-${page}')?.getAttribute('aria-selected') === 'true'
+    && !document.getElementById('${page}').hidden
+    && document.querySelectorAll('#workspace > [role=tabpanel]:not([hidden])').length === 1`);
+  for (const page of pages) {
+    await send('Page.navigate', { url: basePage });
+    await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));
+    await send('Page.navigate', { url: `${pluginURL}#/${page}` });
+    await until(() => isPage(page));
+    await evaluate(manualLogin);
+    await until(() => evaluate('!document.getElementById("workspace").hidden'));
+    assert(await isPage(page));
+    await evaluate('window.routeReloadMarker = true');
+    await send('Page.reload', {});
+    await until(() => evaluate('document.readyState === "complete" && !window.routeReloadMarker'));
+    assert(await isPage(page), `Reloaded ${page}`);
+  }
+  await evaluate(manualLogin);
+  await until(() => evaluate('!document.getElementById("workspace").hidden'));
+  for (const page of pages) {
+    await evaluate(`document.getElementById('tab-${page}').click()`);
+    assert(await isPage(page));
+  }
+  const navigation = await send('Page.getNavigationHistory', {});
+  for (const [step, page] of [[-1, 'settings'], [-2, 'auth'], [-1, 'settings'], [0, 'history']]) {
+    await send('Page.navigateToHistoryEntry', { entryId: navigation.entries[navigation.currentIndex + step].id });
+    await until(() => isPage(page));
+  }
+  await send('Browser.grantPermissions', {
+    origin: new URL(pluginURL).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+  });
+  await evaluate('document.getElementById("copy-page-link").click()');
+  await until(() => evaluate('document.getElementById("notice-text").textContent === "已复制当前页链接"'));
+  assert.equal(await evaluate('navigator.clipboard.readText()'), pluginURL + '#/history');
+  await evaluate('location.hash = "#/unknown"');
+  await until(() => isPage('overview'));
+  console.log('Chromium: all four hash routes opened directly, survived reload, and supported back/forward and clipboard');
   // Use a same-origin host page for the parent. The plugin's policy blocks nested frames.
-  await send('Page.navigate', { url: new URL('/healthz', pluginURL).href });
+  await send('Page.navigate', { url: basePage });
   await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));
   await evaluate(`(() => {
     const frame = document.createElement('iframe');
@@ -424,6 +463,11 @@ try {
   const validRecord = panelRecord(host, remembered);
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));
+  await pluginFrame("doc.getElementById('tab-settings').click()");
+  assert(await pluginFrame("doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
+  assert.equal(await evaluate('location.href'), basePage);
+  await pluginFrame("doc.defaultView.location.reload()");
+  await until(() => pluginFrame(workspaceOpen + " && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert(await pluginFrame("doc.getElementById('key').value === ''"));
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));
@@ -442,7 +486,7 @@ try {
     const accessOrigin = new URL(process.argv[3]);
     const protectedURL = new URL(pluginPath, accessOrigin).href;
     await send('Page.navigate', { url: protectedURL });
-    await until(() => evaluate(`location.href === ${JSON.stringify(protectedURL)} && document.readyState === 'complete'`));
+    await until(() => evaluate(`location.href === ${JSON.stringify(protectedURL + '#/overview')} && document.readyState === 'complete'`));
     await evaluate(manualLogin);
     await until(() => evaluate('!document.getElementById("login-status").hidden'));
     assert(await evaluate('document.getElementById("workspace").hidden'));

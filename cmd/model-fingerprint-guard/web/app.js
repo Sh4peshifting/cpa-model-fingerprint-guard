@@ -236,7 +236,7 @@ async function connect(managementKey, automatic = false) {
     setConnected(true);
     syncNativeCooldowns();
     loginStatus('');
-    if (!automatic) byId('tab-overview').focus();
+    if (!automatic) activePageTab().focus();
   } catch (error) {
     key = '';
     view = null;
@@ -264,6 +264,10 @@ window.setInterval(() => {
 }, 3000);
 window.setInterval(syncNativeCooldowns, 5000);
 const tabs = [...document.querySelectorAll('nav [role="tab"]')];
+const pageHash = tab => '#/' + tab.dataset.tab;
+function activePageTab() {
+  return tabs.find(tab => pageHash(tab) === location.hash) || tabs[0];
+}
 function openTab(tab, focus = false) {
   hideDetectionTooltip();
   tab.parentElement.dataset.activeTab = tab.dataset.tab;
@@ -294,8 +298,51 @@ function bindTabs(tabs, activate) {
     };
   }
 }
-bindTabs(tabs, openTab);
-byId('open-history').onclick = () => openTab(byId('tab-history'), true);
+function syncPageRoute() {
+  const tab = activePageTab();
+  const hash = pageHash(tab);
+  if (location.hash !== hash) history.replaceState(history.state, '', hash);
+  openTab(tab);
+}
+function navigatePage(tab, focus = false) {
+  const hash = pageHash(tab);
+  if (location.hash !== hash) history.pushState(null, '', hash);
+  openTab(tab, focus);
+}
+bindTabs(tabs, navigatePage);
+window.addEventListener('popstate', syncPageRoute);
+window.addEventListener('hashchange', syncPageRoute);
+byId('open-history').onclick = () => navigatePage(byId('tab-history'), true);
+
+function copyPageLinkFallback(url) {
+  const control = element('textarea', null, { class: 'clipboard-buffer', readonly: '', tabindex: '-1' });
+  const previous = document.activeElement;
+  control.value = url;
+  document.body.append(control);
+  try {
+    control.select();
+    return document.execCommand('copy');
+  } finally {
+    control.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
+byId('copy-page-link').onclick = async () => {
+  const url = new URL(location.pathname, location.origin);
+  url.hash = pageHash(activePageTab());
+  try {
+    if (!navigator.clipboard) throw new Error();
+    await navigator.clipboard.writeText(url.href);
+  } catch {
+    try {
+      if (!copyPageLinkFallback(url.href)) throw new Error();
+    } catch {
+      message('无法复制链接。', true);
+      return;
+    }
+  }
+  message('已复制当前页链接');
+};
 function icon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
@@ -1168,4 +1215,5 @@ function tryPanelLogin() {
   const managementKey = rememberedPanelKey();
   if (managementKey) void connect(managementKey, true);
 }
+syncPageRoute();
 tryPanelLogin();

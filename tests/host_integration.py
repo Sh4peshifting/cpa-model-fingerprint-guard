@@ -320,6 +320,7 @@ plugins:
         assert fields["reference-auto-update"]["enum_values"] == ["true", "false"]
         assert fields["reference-refresh-interval"]["default"] == "24h"
         plugin_info = next(info for info in json.loads(plugins)["plugins"] if info["id"] == "model-fingerprint-guard")
+        assert [menu["path"] for menu in plugin_info["menus"]] == [RESOURCE + "/index.html"], plugin_info["menus"]
         assert plugin_info["metadata"]["author"] == "Sh4peshifting"
         assert plugin_info["metadata"]["github_repository"] == "https://github.com/Sh4peshifting/cpa-model-fingerprint-guard"
         serialized = json.dumps(initial)
@@ -391,7 +392,7 @@ plugins:
         if browser_test:
             script = Path(__file__).with_name("browser.mjs")
             with run_access_proxy(host_port) as access_base:
-                subprocess.run(["node", str(script), base, access_base], check=True, timeout=40)
+                subprocess.run(["node", str(script), base, access_base], check=True, timeout=55)
         else:
             code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
             assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
