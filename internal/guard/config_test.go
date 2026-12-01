@@ -65,11 +65,17 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
-func TestPerAuthSamplingOptions(t *testing.T) {
+func TestSamplingOptionsInheritIndividually(t *testing.T) {
 	g, _, d, _ := setupGuard(t, Match)
-	g.state.Config.Default.Idle = false
-	opts := SamplingOptions{API: "messages", ReasoningEffort: "none", ServiceTier: "fast"}
-	if err := g.UpdateAuths(g.View().Revision, map[string]Override{"a": {SamplingOptions: opts}}); err != nil {
+	cfg := g.View().Config
+	cfg.Default.Idle = false
+	defaults := SamplingOptions{API: "responses", ReasoningEffort: "high", ServiceTier: "fast"}
+	cfg.Default.SamplingOptions = defaults
+	if err := g.UpdateConfig(g.View().Revision, cfg); err != nil {
+		t.Fatal(err)
+	}
+	override := SamplingOptions{API: "messages", ReasoningEffort: "default"}
+	if err := g.UpdateAuths(g.View().Revision, map[string]Override{"a": {SamplingOptions: override}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b"} {
@@ -79,18 +85,36 @@ func TestPerAuthSamplingOptions(t *testing.T) {
 	}
 	close(d.done)
 	g.step()
-	if a := nextProbe(t, d); a.SamplingOptions != opts || a.Protocol() != "claude" {
+	want := SamplingOptions{API: "messages", ReasoningEffort: "default", ServiceTier: "fast"}
+	if a := nextProbe(t, d); a.SamplingOptions != want || a.Protocol() != "claude" {
 		t.Fatalf("saved options not used for auth a: %+v", a)
 	}
 	g.wg.Wait()
 	g.step()
-	if b := nextProbe(t, d); b.SamplingOptions != (SamplingOptions{}) || b.Protocol() != b.ProbeFormat {
-		t.Fatalf("options leaked to another auth: %+v", b)
+	if b := nextProbe(t, d); b.SamplingOptions != defaults || b.Protocol() != "openai-response" {
+		t.Fatalf("default options were not used: %+v", b)
 	}
 	g.wg.Wait()
+
+	if err := g.UpdateAuths(g.View().Revision, map[string]Override{"a": {}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := g.View().Auths[0]; a.Policy.SamplingOptions != defaults {
+		t.Fatalf("cleared overrides did not restore inheritance: %+v", a.Policy)
+	}
+}
+
+func TestInvalidSamplingOptions(t *testing.T) {
 	for _, invalid := range []SamplingOptions{{API: "invalid"}, {ReasoningEffort: "invalid"}, {ServiceTier: "invalid"}} {
-		if err := g.UpdateAuths(g.View().Revision, map[string]Override{"a": {SamplingOptions: invalid}}); err == nil {
-			t.Fatalf("accepted invalid options: %+v", invalid)
+		cfg := DefaultConfig()
+		cfg.Default.SamplingOptions = invalid
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("accepted invalid default options: %+v", invalid)
+		}
+		cfg.Default.SamplingOptions = SamplingOptions{}
+		cfg.Auths["a"] = Override{SamplingOptions: invalid}
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("accepted invalid auth options: %+v", invalid)
 		}
 	}
 }

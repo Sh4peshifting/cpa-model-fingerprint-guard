@@ -70,7 +70,9 @@ try {
   }
   async function evaluate(expression) {
     const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    }
     return result.result.value;
   }
   async function hover(selector) {
@@ -150,6 +152,14 @@ try {
   await evaluate('document.querySelector("[data-tab=settings]").click()');
   assert(await evaluate('document.getElementById("save-settings").disabled'));
   assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  const samplingNames = ['api', 'reasoning_effort', 'service_tier'];
+  const samplingValues = ['chat_completions', 'medium', 'flex'];
+  const readSampling = (fields, member) => evaluate(`${JSON.stringify(samplingNames)}.map(name => {
+    const select = document.querySelector('#${fields} [name=' + name + ']');
+    return select.${member};
+  })`);
+  assert.deepEqual(await readSampling('default-fields', 'options[0].textContent'),
+    ['按提供商自动选择', '模型默认（不传参）', '默认等级（不传参）']);
   assert.equal(await evaluate('document.querySelectorAll("#settings-fields [role=tabpanel]:not([hidden])").length'), 1);
   await evaluate(`(() => {
     const tab = document.getElementById('setting-tab-0');
@@ -175,6 +185,9 @@ try {
     parallel.value = 'false';
     input.value = 42;
     interval.value = 43200;
+    ${JSON.stringify(samplingNames)}.forEach((name, i) => {
+      document.querySelector('#default-fields [name=' + name + ']').value = ${JSON.stringify(samplingValues)}[i];
+    });
     interval.dispatchEvent(new Event('input', { bubbles: true }));
     return !document.getElementById('save-settings').disabled;
   })()`);
@@ -207,6 +220,8 @@ try {
   assert.equal(await evaluate(`document.querySelector('input[name="mismatch_recheck_seconds"]').value`), '43200');
   assert.equal(await evaluate(`document.querySelector('input[name="gateway_recheck_seconds"]').value`), '7200');
   assert.equal(await evaluate(`document.querySelector('select[name="parallel_challenges"]').value`), 'false');
+  assert.deepEqual(await readSampling('default-fields', 'value'), samplingValues);
+  assert.deepEqual(await evaluate(`${JSON.stringify(samplingNames)}.map(name => view.auths[1].policy[name])`), samplingValues);
   assert(await evaluate('document.getElementById("save-settings").disabled'));
   assert(await evaluate('document.getElementById("settings-actions").hidden'));
   await evaluate(`(() => {
@@ -313,6 +328,7 @@ try {
   await checkDetectionTooltip('#auth-rows .detection-square');
   await evaluate('document.querySelector("#auth-rows [data-control=settings]").click()');
   assert.equal(await evaluate('document.activeElement.name'), 'enabled');
+  assert.deepEqual(await readSampling('auth-fields', 'options[0].textContent'), ['继承', '继承', '继承']);
   const authTip = 'getComputedStyle(document.querySelector("#auth-fields .field-tooltip")).visibility';
   assert.equal(await evaluate(authTip), 'hidden');
   await hover('#auth-fields .field-tip');
@@ -369,7 +385,7 @@ try {
   assert(await evaluate('localStorage.length === 0 && sessionStorage.length === 0'));
   const basePage = new URL('/healthz', pluginURL).href;
   const pages = ['overview', 'auth', 'settings', 'history'];
-  const isPage = page => evaluate(`location.hash === '#/${page}'
+  const isPage = page => evaluate(`document.readyState === 'complete' && location.hash === '#/${page}'
     && document.querySelector('#tab-${page}')?.getAttribute('aria-selected') === 'true'
     && !document.getElementById('${page}').hidden
     && document.querySelectorAll('#workspace > [role=tabpanel]:not([hidden])').length === 1`);
@@ -444,8 +460,8 @@ try {
   }
   function pluginFrame(expression) {
     return evaluate(`(() => {
-      const doc = document.getElementById('theme-fixture').contentDocument;
-      return (${expression});
+      const doc = document.getElementById('theme-fixture')?.contentDocument;
+      return !!doc?.getElementById('login') && (${expression});
     })()`);
   }
   const manualForm = "!doc.getElementById('login-page').hidden && !doc.getElementById('login-fields').hidden && !doc.getElementById('connect').disabled";
@@ -466,8 +482,8 @@ try {
   await pluginFrame("doc.getElementById('tab-settings').click()");
   assert(await pluginFrame("doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert.equal(await evaluate('location.href'), basePage);
-  await pluginFrame("doc.defaultView.location.reload()");
-  await until(() => pluginFrame(workspaceOpen + " && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
+  await pluginFrame("(doc.defaultView.routeReloadMarker = true, doc.defaultView.location.reload())");
+  await until(() => pluginFrame(workspaceOpen + " && !doc.defaultView.routeReloadMarker && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert(await pluginFrame("doc.getElementById('key').value === ''"));
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));

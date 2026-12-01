@@ -52,6 +52,7 @@ func (p *runtime) manage(r pluginapi.ManagementRequest) pluginapi.ManagementResp
 			MismatchRecheckSeconds: current.MismatchRecheckSeconds,
 			GatewayRecheckSeconds:  current.GatewayRecheckSeconds,
 			ParallelChallenges:     current.ParallelChallenges,
+			Default:                guard.Policy{SamplingOptions: current.Default.SamplingOptions},
 		}}
 		if !decodeManagement(r.Body, &in) {
 			return errorResponse(400, "配置请求格式错误")
