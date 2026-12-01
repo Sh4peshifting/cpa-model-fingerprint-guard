@@ -93,7 +93,7 @@ func (g *Guard) schedule(now time.Time, scan bool) {
 
 func (s *AuthState) probeDue(a Auth) time.Time {
 	due := s.Due
-	if s.Isolated && s.Trigger.isBusiness() && s.Pending != mismatchRecheck {
+	if s.Pending == "manual" || s.Isolated && s.Trigger.isBusiness() && s.Pending != mismatchRecheck {
 		for _, deadline := range []time.Time{s.ProbeCooldown, a.CooldownUntil} {
 			if deadline.After(due) {
 				due = deadline
@@ -124,10 +124,21 @@ func mismatchRecheckDue(a Auth, s *AuthState, p Policy, cfg Config) time.Time {
 	if s.LastCheck.After(last) {
 		last = s.LastCheck
 	}
-	if s.RecheckSkippedAt.After(last) {
-		last = s.RecheckSkippedAt
-	}
 	return last.Add(seconds(cfg.MismatchRecheckSeconds))
+}
+
+func gatewayRecheckTarget(cfg Config, p Policy, s *AuthState) (model, expected string) {
+	model = s.Trigger.Model
+	if s.CancelledGatewayExpected != "" {
+		return model, s.CancelledGatewayExpected
+	}
+	if expected = cfg.ExpectedModels[model]; expected != "" {
+		return model, expected
+	}
+	if p.Model == model && p.Expect != "" {
+		return model, p.Expect
+	}
+	return model, model
 }
 
 func (g *Guard) launch(a Auth, s *AuthState, cfg Config) {
@@ -150,14 +161,7 @@ func (g *Guard) launch(a Auth, s *AuthState, cfg Config) {
 			model, expect = s.Abnormal.RequestModel, s.Abnormal.Expected
 		}
 	case gatewayRecheck:
-		model = s.Trigger.Model
-		expect = cfg.ExpectedModels[model]
-		if expect == "" {
-			expect = model
-			if p.Model == model && p.Expect != "" {
-				expect = p.Expect
-			}
-		}
+		model, expect = gatewayRecheckTarget(cfg, p, s)
 	}
 	ctx, cancel := context.WithCancel(g.ctx)
 	j := &job{
@@ -239,8 +243,10 @@ func (g *Guard) finish(ctx context.Context, start time.Time, j *job, current Aut
 	s.LastCheck, s.LastModel, s.LastExpected, s.LastResult = now, j.Model, j.Expected, r
 	s.LastResult.Samples = nil
 	s.Pending, s.Due = "", time.Time{}
-	s.ManualFrom = ""
 	action := g.applyResult(now, j, s, trigger, r)
+	if s.Pending != "manual" {
+		s.ManualFrom = ""
+	}
 	if action != "cooldown_wait" {
 		g.recordOverload(now, j.Provider, r.Overloaded)
 	}
@@ -269,7 +275,7 @@ func (g *Guard) applyResult(now time.Time, j *job, s *AuthState, trigger Trigger
 
 	business := s.Isolated && trigger.isBusiness()
 	s.ProbeCooldown = time.Time{}
-	if business && j.reason != mismatchRecheck && r.Status == Transient && r.CooldownUntil.After(now) {
+	if (business || j.reason == "manual") && j.reason != mismatchRecheck && r.Status == Transient && r.CooldownUntil.After(now) {
 		s.ProbeCooldown = r.CooldownUntil
 		if !r.GatewayFailure() {
 			s.Pending, s.Due = j.reason, now
@@ -310,7 +316,6 @@ func (g *Guard) applyResult(now time.Time, j *job, s *AuthState, trigger Trigger
 			Detected: r.Detected, Score: r.Score, Probability: r.Probability,
 			Consecutive: s.Consecutive, Confirmed: now,
 		}
-		s.RecheckSkippedAt, s.GatewaySkippedAt = time.Time{}, time.Time{}
 		s.Isolated, s.Held = true, true
 		if s.Trigger.At.IsZero() {
 			s.Trigger = trigger
@@ -349,7 +354,6 @@ func (r Result) GatewayFailure() bool {
 
 func (g *Guard) queueGatewayRecheck(now time.Time, s *AuthState) string {
 	s.Held = true
-	s.GatewaySkippedAt = time.Time{}
 	s.Pending, s.Due = gatewayRecheck, now.Add(seconds(g.state.Config.GatewayRecheckSeconds))
 	return "gateway_recheck_scheduled"
 }
@@ -391,9 +395,8 @@ func (g *Guard) recordOverload(now time.Time, provider string, overload bool) {
 func (g *Guard) release(s *AuthState) {
 	s.Isolated, s.Held, s.Retries, s.Consecutive = false, false, 0, 0
 	s.Trigger, s.Pending, s.Due, s.GatewayFailures, s.ProbeCooldown = Trigger{}, "", time.Time{}, 0, time.Time{}
-	s.CancelledRecheck = ""
+	s.CancelledRecheck, s.CancelledGatewayExpected = "", ""
 	s.ManualFrom = ""
-	s.RecheckSkippedAt, s.GatewaySkippedAt = time.Time{}, time.Time{}
 }
 
 func (g *Guard) trimHistory() {

@@ -267,7 +267,7 @@ try {
   await until(() => evaluate('document.querySelector("#auth-provider option[value=kimi]") !== null && cooldownDeadlines instanceof Map'));
   assert.equal(await evaluate('getComputedStyle(document.querySelector("#auth-cards .detection-square.failed")).backgroundColor'), 'rgb(250, 204, 21)');
   assert(await evaluate('document.querySelector("#auth-cards article").textContent.includes("预期 / 识别模型")'));
-  assert.equal(await evaluate('document.querySelector("#auth-cards article .badge.pending")?.textContent'), '待检测');
+  assert.equal(await evaluate('document.querySelector("#auth-cards article .badge.pending")?.textContent'), '待恢复复检');
   const failedSquares = await evaluate('document.querySelectorAll("#auth-cards .detection-squares .failed").length');
   assert(failedSquares > 0);
   assert.match(await evaluate('document.querySelector("#auth-cards .detection-summary")?.textContent'),
@@ -373,10 +373,19 @@ try {
   await evaluate('document.querySelector("#auth-rows [data-control=settings]").click()');
   assert.deepEqual(await evaluate('["api", "reasoning_effort", "service_tier"].map(name => document.querySelector("#auth-fields select[name=" + name + "]").value)'), ['messages', 'low', 'fast']);
   await evaluate('document.getElementById("close-dialog").click()');
+  assert.equal(await evaluate('document.querySelector("#auth-rows [data-control=cancel]").title'),
+    '取消自动复检，保持隔离并等待人工处理');
   await evaluate('document.querySelector("#auth-rows [data-control=cancel]").click()');
   await until(() => evaluate('document.getElementById("notice-text").textContent === "已取消检测"'));
   assert(await evaluate('!document.querySelector("#auth-rows [data-control=cancel], #auth-rows .badge.pending")'));
-  assert(await evaluate('!document.querySelector("#auth-rows .badge.isolated")'));
+  assert(await evaluate('document.querySelector("#auth-rows .badge.isolated") !== null'));
+  assert.match(await evaluate('document.querySelector("#auth-rows .auth-status").textContent'), /待人工处理/);
+  assert(await evaluate('document.querySelector("#auth-rows [data-control=check]:not(:disabled)") !== null'));
+  assert(await evaluate('document.querySelector("#auth-rows [data-control=release]:not(:disabled)") !== null'));
+  await evaluate('document.querySelector("#auth-rows [data-control=details]").click()');
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#auth-detail-rows dt"), node => node.textContent)'),
+    ['触发原因', '触发时间']);
+  await evaluate('document.getElementById("close-details").click()');
   await evaluate('document.querySelector("[data-tab=history]").click()');
   assert.deepEqual(await evaluate('["match", "transient"].map(status => document.getElementById("history-filter").querySelector("option[value=" + status + "]").textContent)'), ['一致', '失败']);
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#history thead th")).map(cell => cell.textContent)'),

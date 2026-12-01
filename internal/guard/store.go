@@ -59,19 +59,23 @@ func loadState(path string, initial Config) (state, error) {
 		}
 		if a.Isolated && a.CancelledRecheck == "" {
 			switch {
-			case !a.LegacyRecheckSkippedAt.IsZero() && a.Abnormal != nil:
+			case (!a.LegacyRecheckSkippedAt.IsZero() || !a.LegacyRescheduledMismatchAt.IsZero()) && a.Abnormal != nil:
 				a.CancelledRecheck = mismatchRecheck
-			case !a.LegacyGatewaySkippedAt.IsZero() && a.Trigger.isBusiness():
+			case (!a.LegacyGatewaySkippedAt.IsZero() || !a.LegacyRescheduledGatewayAt.IsZero()) && a.Trigger.isBusiness():
 				a.CancelledRecheck = gatewayRecheck
 			}
 		}
 		if a.CancelledRecheck != "" {
 			a.Held = a.Isolated
 			if a.Pending != "manual" {
-				a.Pending, a.Due = "", time.Time{}
+				a.Pending, a.Due, a.ManualFrom = "", time.Time{}, ""
 			}
 		}
+		if a.CancelledRecheck == gatewayRecheck && a.CancelledGatewayExpected == "" && a.LastModel == a.Trigger.Model {
+			a.CancelledGatewayExpected = a.LastExpected
+		}
 		a.LegacyRecheckSkippedAt, a.LegacyGatewaySkippedAt = time.Time{}, time.Time{}
+		a.LegacyRescheduledMismatchAt, a.LegacyRescheduledGatewayAt = time.Time{}, time.Time{}
 		// Older history lacked the probe HTTP status. For an exhausted gateway
 		// quarantine, resume with the original business model and regular checks.
 		if a.Isolated && a.Held && a.Abnormal == nil && a.Pending == "" && a.CancelledRecheck == "" && a.Retries >= s.Config.MaxRetries &&

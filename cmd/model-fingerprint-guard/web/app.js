@@ -488,8 +488,11 @@ function credentialParts(a) {
   );
   if (a.can_cancel) {
     const cancel = actionButton('取消检测', 'cancel', 'close', () => action('cancel', [a.id]));
-    if (a.pending === 'recheck' || a.pending === 'gateway_recheck' || !a.pending) {
-      cancel.title = '跳过本轮自动复检，从取消时重新计算复检间隔';
+    const origin = a.manual_from || a.pending;
+    if (!origin || origin === 'recheck' || origin === 'gateway_recheck') {
+      cancel.title = '取消自动复检，保持隔离并等待人工处理';
+    } else if (origin === 'idle') {
+      cancel.title = '跳过本轮空闲检测，从取消时间重新计算下一轮间隔';
     }
     actions.append(cancel);
   }
