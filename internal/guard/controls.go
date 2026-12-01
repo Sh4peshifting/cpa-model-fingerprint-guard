@@ -162,13 +162,15 @@ func (g *Guard) Act(action, id string) error {
 		if !p.Enabled || !a.Probeable {
 			return ErrUnavailable
 		}
-		if s.Pending == "error" || s.Pending == "manual" || s.Pending == "confirm" && g.running[id] != nil {
+		if s.Pending == "error" || g.running[id] != nil && (s.Pending == "manual" || s.Pending == "confirm") {
 			return nil
 		}
 		previous := *s
-		s.ManualFrom = s.Pending
-		if s.Pending == "" && !mismatchRecheckDue(a, s, p, g.state.Config).IsZero() {
-			s.ManualFrom = mismatchRecheck
+		if s.Pending != "manual" {
+			s.ManualFrom = s.Pending
+			if s.Pending == "" && !mismatchRecheckDue(a, s, p, g.state.Config).IsZero() {
+				s.ManualFrom = mismatchRecheck
+			}
 		}
 		s.Pending, s.Due, s.Retries, s.GatewayFailures = "manual", now, 0, 0
 		if err := g.save(); err != nil {

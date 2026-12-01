@@ -268,3 +268,23 @@ func TestNewInFlightBusinessErrorPreemptsRescheduledGatewayRecheck(t *testing.T)
 		t.Fatalf("business error did not preempt the scheduled check: %+v", a)
 	}
 }
+
+func TestManualActionExpeditesPendingManualRetry(t *testing.T) {
+	g, _, d, _ := setupGuard(t, Inconclusive)
+	if err := g.Act("check", "a"); err != nil {
+		t.Fatal(err)
+	}
+	close(d.done)
+	g.step()
+	nextProbe(t, d)
+	g.wg.Wait()
+	if a := g.View().Auths[0]; a.Pending != "manual" || a.Retries != 1 {
+		t.Fatalf("manual retry state = %+v", a)
+	}
+	if err := g.Act("check", "a"); err != nil {
+		t.Fatal(err)
+	}
+	g.step()
+	nextProbe(t, d)
+	g.wg.Wait()
+}
