@@ -70,7 +70,9 @@ try {
   }
   async function evaluate(expression) {
     const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    }
     return result.result.value;
   }
   async function hover(selector) {
@@ -150,6 +152,14 @@ try {
   await evaluate('document.querySelector("[data-tab=settings]").click()');
   assert(await evaluate('document.getElementById("save-settings").disabled'));
   assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  const samplingNames = ['api', 'reasoning_effort', 'service_tier'];
+  const samplingValues = ['chat_completions', 'medium', 'flex'];
+  const readSampling = (fields, member) => evaluate(`${JSON.stringify(samplingNames)}.map(name => {
+    const select = document.querySelector('#${fields} [name=' + name + ']');
+    return select.${member};
+  })`);
+  assert.deepEqual(await readSampling('default-fields', 'options[0].textContent'),
+    ['按提供商自动选择', '模型默认（不传参）', '默认等级（不传参）']);
   assert.equal(await evaluate('document.querySelectorAll("#settings-fields [role=tabpanel]:not([hidden])").length'), 1);
   await evaluate(`(() => {
     const tab = document.getElementById('setting-tab-0');
@@ -175,11 +185,42 @@ try {
     parallel.value = 'false';
     input.value = 42;
     interval.value = 43200;
+    ${JSON.stringify(samplingNames)}.forEach((name, i) => {
+      document.querySelector('#default-fields [name=' + name + ']').value = ${JSON.stringify(samplingValues)}[i];
+    });
     interval.dispatchEvent(new Event('input', { bubbles: true }));
     return !document.getElementById('save-settings').disabled;
   })()`);
   assert.equal(configured, true);
   assert(await evaluate('!document.getElementById("settings-actions").hidden && getComputedStyle(document.getElementById("settings-actions")).position === "fixed"'));
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 600, deviceScaleFactor: 1, mobile: true });
+  await evaluate('scrollTo(0, 0)');
+  const measureDock = `(() => {
+    const dock = document.getElementById('settings-actions');
+    const { left, right, top, bottom } = dock.getBoundingClientRect();
+    return { top, bottom: innerHeight - bottom, inside: left >= 0 && right <= innerWidth };
+  })()`;
+  const beforeScroll = await until(async () => {
+    const bounds = await evaluate(measureDock);
+    return Math.abs(bounds.bottom - 12) < 1 && bounds.inside && bounds;
+  });
+  assert(await evaluate(`(() => {
+    const tabs = [...document.querySelectorAll('#settings-categories button')];
+    return tabs.length === 6 && tabs[0].offsetTop === tabs[2].offsetTop && tabs[3].offsetTop > tabs[2].offsetTop
+      && getComputedStyle(document.getElementById('setting-tab-1'), '::after').height === '2px';
+  })()`));
+  await evaluate('scrollTo(0, document.documentElement.scrollHeight)');
+  await until(() => evaluate('scrollY > 100'));
+  assert.deepEqual(await evaluate(measureDock), beforeScroll, 'Save bar stays fixed while scrolling');
+  assert(await evaluate(`document.querySelector('[name="jitter_seconds"]').getBoundingClientRect().bottom
+    < document.getElementById('settings-actions').getBoundingClientRect().top`));
+  await evaluate('document.getElementById("tab-overview").click()');
+  assert(await evaluate('document.getElementById("settings-actions").hidden'));
+  await evaluate('document.getElementById("tab-settings").click()');
+  assert(await evaluate('!document.getElementById("settings-actions").hidden'));
+  await send('Emulation.clearDeviceMetricsOverride');
+  await emulateTheme('light');
   const modelMappings = await evaluate(`document.querySelector('textarea[name="expected_models"]').value`);
   await evaluate(`(() => {
     document.querySelector('textarea[name="expected_models"]').value = '{';
@@ -207,6 +248,8 @@ try {
   assert.equal(await evaluate(`document.querySelector('input[name="mismatch_recheck_seconds"]').value`), '43200');
   assert.equal(await evaluate(`document.querySelector('input[name="gateway_recheck_seconds"]').value`), '7200');
   assert.equal(await evaluate(`document.querySelector('select[name="parallel_challenges"]').value`), 'false');
+  assert.deepEqual(await readSampling('default-fields', 'value'), samplingValues);
+  assert.deepEqual(await evaluate(`${JSON.stringify(samplingNames)}.map(name => view.auths[1].policy[name])`), samplingValues);
   assert(await evaluate('document.getElementById("save-settings").disabled'));
   assert(await evaluate('document.getElementById("settings-actions").hidden'));
   await evaluate(`(() => {
@@ -313,6 +356,7 @@ try {
   await checkDetectionTooltip('#auth-rows .detection-square');
   await evaluate('document.querySelector("#auth-rows [data-control=settings]").click()');
   assert.equal(await evaluate('document.activeElement.name'), 'enabled');
+  assert.deepEqual(await readSampling('auth-fields', 'options[0].textContent'), ['继承', '继承', '继承']);
   const authTip = 'getComputedStyle(document.querySelector("#auth-fields .field-tooltip")).visibility';
   assert.equal(await evaluate(authTip), 'hidden');
   await hover('#auth-fields .field-tip');
@@ -369,7 +413,7 @@ try {
   assert(await evaluate('localStorage.length === 0 && sessionStorage.length === 0'));
   const basePage = new URL('/healthz', pluginURL).href;
   const pages = ['overview', 'auth', 'settings', 'history'];
-  const isPage = page => evaluate(`location.hash === '#/${page}'
+  const isPage = page => evaluate(`document.readyState === 'complete' && location.hash === '#/${page}'
     && document.querySelector('#tab-${page}')?.getAttribute('aria-selected') === 'true'
     && !document.getElementById('${page}').hidden
     && document.querySelectorAll('#workspace > [role=tabpanel]:not([hidden])').length === 1`);
@@ -397,15 +441,10 @@ try {
     await send('Page.navigateToHistoryEntry', { entryId: navigation.entries[navigation.currentIndex + step].id });
     await until(() => isPage(page));
   }
-  await send('Browser.grantPermissions', {
-    origin: new URL(pluginURL).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
-  });
-  await evaluate('document.getElementById("copy-page-link").click()');
-  await until(() => evaluate('document.getElementById("notice-text").textContent === "已复制当前页链接"'));
-  assert.equal(await evaluate('navigator.clipboard.readText()'), pluginURL + '#/history');
+  assert(await evaluate('!document.getElementById("copy-page-link")'));
   await evaluate('location.hash = "#/unknown"');
   await until(() => isPage('overview'));
-  console.log('Chromium: all four hash routes opened directly, survived reload, and supported back/forward and clipboard');
+  console.log('Chromium: all four hash routes opened directly and supported reload and back/forward');
   // Use a same-origin host page for the parent. The plugin's policy blocks nested frames.
   await send('Page.navigate', { url: basePage });
   await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));
@@ -444,8 +483,8 @@ try {
   }
   function pluginFrame(expression) {
     return evaluate(`(() => {
-      const doc = document.getElementById('theme-fixture').contentDocument;
-      return (${expression});
+      const doc = document.getElementById('theme-fixture')?.contentDocument;
+      return !!doc?.getElementById('login') && (${expression});
     })()`);
   }
   const manualForm = "!doc.getElementById('login-page').hidden && !doc.getElementById('login-fields').hidden && !doc.getElementById('connect').disabled";
@@ -466,9 +505,27 @@ try {
   await pluginFrame("doc.getElementById('tab-settings').click()");
   assert(await pluginFrame("doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert.equal(await evaluate('location.href'), basePage);
-  await pluginFrame("doc.defaultView.location.reload()");
-  await until(() => pluginFrame(workspaceOpen + " && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
+  await pluginFrame("(doc.defaultView.routeReloadMarker = true, doc.defaultView.location.reload())");
+  await until(() => pluginFrame(workspaceOpen + " && !doc.defaultView.routeReloadMarker && doc.defaultView.location.hash === '#/settings' && !doc.getElementById('settings').hidden"));
   assert(await pluginFrame("doc.getElementById('key').value === ''"));
+  await evaluate(`(() => {
+    const frame = document.getElementById('theme-fixture');
+    frame.width = '375';
+    frame.height = '480';
+    frame.hidden = false;
+  })()`);
+  await pluginFrame(`(() => {
+    const input = doc.querySelector('[name="history_limit"]');
+    input.value = Number(input.value) + 1;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const dockInFrame = `(() => {
+    const dock = doc.getElementById('settings-actions');
+    return !dock.hidden && Math.abs(doc.defaultView.innerHeight - dock.getBoundingClientRect().bottom - 12) < 1;
+  })()`;
+  await until(() => pluginFrame(dockInFrame));
+  await pluginFrame('doc.defaultView.scrollTo(0, doc.documentElement.scrollHeight)');
+  await until(() => pluginFrame('doc.defaultView.scrollY > 100 && ' + dockInFrame));
   await openPluginWithRecord(validRecord);
   await until(() => pluginFrame(workspaceOpen));
   assert(await evaluate(`localStorage.length === 2 && localStorage.getItem('isLoggedIn') === 'true'

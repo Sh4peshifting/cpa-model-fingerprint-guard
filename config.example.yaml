@@ -23,6 +23,10 @@ plugins:
           trigger: true
           model: ""
           expected: ""
+          # 留空时，按提供商选择接口协议，并省略推理强度和服务等级。
+          api: ""
+          reasoning_effort: ""
+          service_tier: ""
         providers:
           kimi:
             model: "kimi-k3"

@@ -190,6 +190,7 @@ function setConnected(connected) {
   byId('login-page').hidden = connected;
   byId('page-header').hidden = !connected;
   byId('workspace').hidden = !connected;
+  updateSettingsState();
 }
 function loginStatus(text, bad = false) {
   const status = byId('login-status');
@@ -278,6 +279,7 @@ function openTab(tab, focus = false) {
     peer.tabIndex = active ? 0 : -1;
   }
   if (focus) tab.focus();
+  updateSettingsState();
   updateBatchActions();
   syncNativeCooldowns();
 }
@@ -314,35 +316,6 @@ window.addEventListener('popstate', syncPageRoute);
 window.addEventListener('hashchange', syncPageRoute);
 byId('open-history').onclick = () => navigatePage(byId('tab-history'), true);
 
-function copyPageLinkFallback(url) {
-  const control = element('textarea', null, { class: 'clipboard-buffer', readonly: '', tabindex: '-1' });
-  const previous = document.activeElement;
-  control.value = url;
-  document.body.append(control);
-  try {
-    control.select();
-    return document.execCommand('copy');
-  } finally {
-    control.remove();
-    previous?.focus({ preventScroll: true });
-  }
-}
-byId('copy-page-link').onclick = async () => {
-  const url = new URL(location.pathname, location.origin);
-  url.hash = pageHash(activePageTab());
-  try {
-    if (!navigator.clipboard) throw new Error();
-    await navigator.clipboard.writeText(url.href);
-  } catch {
-    try {
-      if (!copyPageLinkFallback(url.href)) throw new Error();
-    } catch {
-      message('无法复制链接。', true);
-      return;
-    }
-  }
-  message('已复制当前页链接');
-};
 function icon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
@@ -907,6 +880,18 @@ byId('batch-check').onclick = () => action('check', [...selected], true);
 const policyFields = {
   enabled: ['检测开关', 'bool'], idle: ['定时空闲检测', 'bool'], trigger: ['上游异常触发', 'bool'],
   model: ['测试模型', 'text'], expected: ['预期指纹模型', 'model'],
+  api: ['接口协议', 'choice', [
+    ['', '按提供商自动选择'], ['responses', 'OpenAI Responses'], ['chat_completions', 'OpenAI Chat Completions'],
+    ['messages', 'Anthropic Messages'],
+  ]],
+  reasoning_effort: ['推理强度', 'choice', [
+    ['', '模型默认（不传参）'], ['default', '模型默认（不传参）'], ['none', '关闭'], ['minimal', '极低'],
+    ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '极高'], ['max', '最高'],
+  ]],
+  service_tier: ['服务等级', 'choice', [
+    ['', '默认等级（不传参）'], ['default', '默认等级（不传参）'], ['flex', 'Flex'], ['fast', 'Fast'],
+    ['ultrafast', 'Ultrafast'],
+  ]],
 };
 const settingsGroups = {
   '基本设置': {
@@ -969,9 +954,9 @@ const settingHelp = {
   trigger: '业务错误达到触发条件时，隔离该认证并安排检测。',
   model: '传给 CPA 的请求模型名，可填写该认证支持的模型别名。',
   expected: '用于比较指纹的参考库模型 ID。',
-  api: '由 CPA 按此协议接收并返回检测请求。留空时沿用该提供商的默认协议。',
-  reasoning_effort: '由 SDK 写入检测请求。支持的档位取决于所测模型。',
-  service_tier: '由 SDK 写入检测请求。可用档位取决于该提供商、模型和认证。',
+  api: '由 CPA 按此协议接收并返回检测请求。自动选择时，Codex 用 Responses，Claude 用 Messages，Gemini CLI 和 Kimi 用 Chat Completions。',
+  reasoning_effort: '由 SDK 写入检测请求。选择模型默认时，检测请求省略推理强度。',
+  service_tier: '由 SDK 写入检测请求。选择默认等级时，检测请求省略服务等级。',
   history_limit: '所有认证共用的保留上限。认证管理按仍保留的记录统计。',
   scan_seconds: '检查空闲认证和到期的不一致复检的周期。',
   idle_seconds: '距离该认证最后一次业务活动的最短等待时间。',
@@ -1023,9 +1008,11 @@ function field(container, name, spec, value, inherit = false) {
     input.value = value == null ? '' : String(value);
   } else if (type === 'choice') {
     input = element('select');
-    input.append(element('option', '沿用现有行为', { value: '' }));
-    for (const [v, text] of options) input.append(element('option', text, { value: v }));
-    input.value = value ?? '';
+    for (const [v, text] of options) {
+      if (!inherit && v === 'default') continue;
+      input.append(element('option', inherit && v === '' ? '继承' : text, { value: v }));
+    }
+    input.value = !inherit && value === 'default' ? '' : value ?? '';
   } else if (type === 'json') {
     input = element('textarea', null, { rows: 4, spellcheck: 'false' });
     input.value = JSON.stringify(value ?? {}, null, 2);
@@ -1088,13 +1075,19 @@ function settingsSnapshot() {
 function settingsDirty() {
   return settingsBaseline !== null && settingsSnapshot() !== settingsBaseline;
 }
+const settingsActions = byId('settings-actions');
+const settingsForm = byId('settings-form');
+new ResizeObserver(() => {
+  settingsForm.style.setProperty('--settings-actions-height', settingsActions.offsetHeight + 'px');
+}).observe(settingsActions);
+
 function updateSettingsState() {
   const dirty = settingsDirty();
   const conflict = dirty && view?.revision !== settingsRevision;
   const text = conflict ? '配置已更新，请重新载入' : dirty ? '有未保存的更改' : '';
   const status = byId('settings-state');
   if (status.textContent !== text) status.textContent = text;
-  byId('settings-actions').hidden = !dirty;
+  settingsActions.hidden = !dirty || byId('settings').hidden || byId('workspace').hidden;
   byId('save-settings').disabled = busy || !dirty || conflict;
 }
 function drawSettings() {
@@ -1167,18 +1160,6 @@ byId('settings-form').onsubmit = event => {
   });
 };
 const authDialog = byId('auth-dialog');
-const authSamplingFields = {
-  api: ['接口协议', 'choice', [
-    ['responses', 'OpenAI Responses'], ['chat_completions', 'OpenAI Chat Completions'], ['messages', 'Anthropic Messages'],
-  ]],
-  reasoning_effort: ['推理强度', 'choice', [
-    ['default', '模型默认'], ['none', '关闭'], ['minimal', '极低'], ['low', '低'], ['medium', '中'],
-    ['high', '高'], ['xhigh', '极高'], ['max', '最高'],
-  ]],
-  service_tier: ['服务等级', 'choice', [
-    ['default', 'Default'], ['flex', 'Flex'], ['fast', 'Fast'], ['ultrafast', 'Ultrafast'],
-  ]],
-};
 function editAuth(a) {
   if (busy) return;
   editing = { id: a.id, revision: view.revision };
@@ -1186,7 +1167,7 @@ function editAuth(a) {
   formError('auth-error');
   const container = byId('auth-fields');
   container.replaceChildren();
-  for (const [name, spec] of Object.entries({ ...policyFields, ...authSamplingFields })) {
+  for (const [name, spec] of Object.entries(policyFields)) {
     field(container, name, spec, view.config.auths?.[a.id]?.[name], true);
   }
   authDialog.showModal();

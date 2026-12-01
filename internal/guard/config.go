@@ -10,14 +10,15 @@ import (
 
 // Policy contains the resolved settings for one credential.
 type Policy struct {
-	Enabled bool   `json:"enabled" yaml:"enabled"`
-	Idle    bool   `json:"idle" yaml:"idle"`
-	Trigger bool   `json:"trigger" yaml:"trigger"`
-	Model   string `json:"model" yaml:"model"`
-	Expect  string `json:"expected" yaml:"expected"`
+	Enabled         bool   `json:"enabled" yaml:"enabled"`
+	Idle            bool   `json:"idle" yaml:"idle"`
+	Trigger         bool   `json:"trigger" yaml:"trigger"`
+	Model           string `json:"model" yaml:"model"`
+	Expect          string `json:"expected" yaml:"expected"`
+	SamplingOptions `yaml:",inline"`
 }
 
-// Override distinguishes an inherited value from an explicit false or empty string.
+// Override uses pointers for the policy switches and models. Empty sampling fields inherit.
 type Override struct {
 	Enabled         *bool   `json:"enabled,omitempty" yaml:"enabled"`
 	Idle            *bool   `json:"idle,omitempty" yaml:"idle"`
@@ -61,6 +62,15 @@ func (o Override) apply(p Policy) Policy {
 	}
 	if o.Expect != nil {
 		p.Expect = *o.Expect
+	}
+	if o.API != "" {
+		p.API = o.API
+	}
+	if o.ReasoningEffort != "" {
+		p.ReasoningEffort = o.ReasoningEffort
+	}
+	if o.ServiceTier != "" {
+		p.ServiceTier = o.ServiceTier
 	}
 	return p
 }
@@ -199,6 +209,9 @@ func (c Config) Validate() error {
 	if !validText(c.Default.Model) || !validText(c.Default.Expect) {
 		return errors.New("默认模型名称无效")
 	}
+	if err := c.Default.SamplingOptions.validate(); err != nil {
+		return fmt.Errorf("默认认证设置: %w", err)
+	}
 	for _, group := range []map[string]Override{c.Providers, c.Auths} {
 		for k, o := range group {
 			if k == "" || !validText(k) || o.Model != nil && !validText(*o.Model) || o.Expect != nil && !validText(*o.Expect) {
@@ -211,7 +224,7 @@ func (c Config) Validate() error {
 			return errors.New("提供商 ID 必须使用小写")
 		}
 		if c.Providers[provider].SamplingOptions != (SamplingOptions{}) {
-			return errors.New("接口协议、推理强度和服务等级须按认证设置")
+			return errors.New("接口协议、推理强度和服务等级须在默认认证设置或单个认证中设置")
 		}
 	}
 	for id, override := range c.Auths {
