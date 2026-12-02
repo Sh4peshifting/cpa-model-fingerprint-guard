@@ -26,6 +26,12 @@
 
 ## 安装与使用
 
+### CPA 插件商店安装
+
+CPA 管理面板插件商店搜索 Model Fingerprint Guard，安装后可在面板左侧打开**模型指纹守卫**。
+
+### 手动安装
+
 1. 使用支持原生插件的 CLIProxyAPI v8.1.2 发行版。从本仓库 Releases 下载并解压对应平台的 ZIP，或使用本地构建产物。复制动态库到宿主的 `plugins.dir`。保留文件名中的 `model-fingerprint-guard` ID。
 2. 将 [示例配置](config.example.yaml) 的 `plugins` 段合并到宿主 YAML。为该宿主实例设置唯一的 `state-dir`，并通过宿主配置管理密钥和远程访问策略。
 3. 启动或重启宿主。在官方管理面板的插件资源菜单打开“模型指纹守卫”。也可直接访问 `/v0/resource/plugins/model-fingerprint-guard/index.html`。同源访问时，如果已在面板中勾选“记住密码”并登录当前宿主，插件会自动验证该密钥。会话不可用或验证失败时，可在登录卡片手动输入宿主管理密钥。插件使用的密钥只保留在当前页面内存中。
@@ -132,3 +138,8 @@ python3 tests/host_integration.py --host /absolute/path/to/cli-proxy-api \
 ```
 
 集成测试使用固定提交的真实 CLIProxyAPI、临时认证目录和本地模拟认证。浏览器测试需要 Chromium 与 Node.js 22 以上。项目使用 MIT 许可证，随发布包提供 [第三方许可证](licenses/)。
+
+## 致谢
+
+- [LM Fingerpoint Detector](https://github.com/Ikaleio/lm-detector) 
+- [LINUX DO](https://linux.do/)
