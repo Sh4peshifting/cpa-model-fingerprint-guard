@@ -375,12 +375,17 @@ plugins:
         def pending_during_cooldown():
             auth = next(x for x in get_state(base)["auths"] if x["id"] == a)
             next_probe = auth.get("next_probe")
-            if next_probe and datetime.fromisoformat(next_probe) > datetime.now(timezone.utc):
+            if not auth["running"] and next_probe and datetime.fromisoformat(next_probe) > datetime.now(timezone.utc):
                 return auth
             return None
         cooling = wait_for(pending_during_cooldown)
-        assert cooling["pending"] == "error" and not cooling["running"] and cooling["retries"] == 0, cooling
-        assert not any(auth == "Bearer fixture-upstream-a" and probe for auth, _, probe in Upstream.calls[call_count:])
+        # Usage can reach the plugin before the native cooldown is visible.
+        # At most the initial round can reach the upstream before cooldown.
+        probes_before_wait = sum(auth == "Bearer fixture-upstream-a" and probe for auth, _, probe in Upstream.calls[call_count:])
+        assert cooling["pending"] == "error" and cooling["retries"] == int(probes_before_wait > 0), cooling
+        assert probes_before_wait <= 3, Upstream.calls[call_count:]
+        time.sleep(1.1)
+        assert sum(auth == "Bearer fixture-upstream-a" and probe for auth, _, probe in Upstream.calls[call_count:]) == probes_before_wait
         code, raw = request(base, "/v0/management/auth-files?page=1&page_size=300")
         assert code == 200, raw
         native_cooling = [x["id"] for x in json.loads(raw)["files"]
@@ -389,13 +394,8 @@ plugins:
             "auth": {"status": "cooling"}, "native_cooling_ids": native_cooling,
         })
         assert code == 200 and set(x["id"] for x in json.loads(raw)["auths"]) == set(native_cooling), raw
-        if browser_test:
-            script = Path(__file__).with_name("browser.mjs")
-            with run_access_proxy(host_port) as access_base:
-                subprocess.run(["node", str(script), base, access_base], check=True, timeout=55)
-        else:
-            code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
-            assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
+        code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
+        assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
         cancelled = next(x for x in get_state(base)["auths"] if x["id"] == a)
         assert not cancelled["isolated"] and not cancelled.get("pending") and not cancelled["can_cancel"], cancelled
         code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
@@ -403,9 +403,36 @@ plugins:
         code, body = request(base, API + "/action", "POST", {"action": "isolate", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
         test_live_plugin_config(base, a)
+
+    # Start with an already scheduled gateway recheck so the browser can cancel
+    # it without waiting for CPA's native cooldown and the short retries.
+    state_file = tmp / "state" / "state.json"
+    fixture = json.loads(state_file.read_text())
+    fixture["auths"][a].update(
+        trigger=cooling["trigger"], pending="gateway_recheck",
+        due=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+    )
+    state_file.write_text(json.dumps(fixture))
+    with run_host(host, tmp):
+        def scheduled_gateway():
+            state = get_state(base)
+            return state and next((x for x in state["auths"] if x["id"] == a and x.get("pending") == "gateway_recheck"), None)
+
+        assert wait_for(scheduled_gateway)["can_cancel"]
+        if browser_test:
+            script = Path(__file__).with_name("browser.mjs")
+            with run_access_proxy(host_port) as access_base:
+                subprocess.run(["node", str(script), base, access_base], check=True, timeout=55)
+        else:
+            code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
+            assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
+        held = next(x for x in get_state(base)["auths"] if x["id"] == a)
+        assert held["isolated"] and held["held"] and held["cancelled_recheck"] == "gateway_recheck", held
+        assert not any(held.get(field) for field in ("pending", "running", "can_cancel", "next_probe", "next_recheck")), held
     with run_host(host, tmp):
         restored = wait_for(lambda: next((s for s in [get_state(base)] if s and len(s["auths"]) == 2), None))
-        assert any(x["id"] == a and x["isolated"] and not x.get("pending") for x in restored["auths"])
+        held = next(x for x in restored["auths"] if x["id"] == a)
+        assert held["isolated"] and held["cancelled_recheck"] == "gateway_recheck" and not held.get("next_probe"), held
         assert call_business(base)[0] == 200
         assert Upstream.calls[-1][0] == "Bearer fixture-upstream-b"
         Upstream.sse_faults.add("Bearer fixture-upstream-b")
@@ -418,7 +445,7 @@ plugins:
         code, body = request(base, API + "/action", "POST", {"action": "release", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
         test_inventory_changes(base, upstream_port)
-    print("Pinned CLIProxyAPI: plugin ABI, management authorization, three pinned challenges, HTTP 503 cooldown, SSE overload isolation and restart passed")
+    print("Pinned CLIProxyAPI: plugin ABI, pinned challenges, HTTP 503 cooldown, gateway recheck cancellation and restart, and SSE isolation passed")
 
 
 def test_inventory_changes(base, upstream_port):

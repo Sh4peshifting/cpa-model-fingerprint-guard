@@ -54,7 +54,7 @@ func (g *Guard) View() View {
 		j := g.running[id]
 		v.Auths = append(v.Auths, AuthView{
 			Auth: a, AuthState: *s, Policy: p, Running: j != nil && !j.skipped, Active: g.active[id],
-			CanCancel:   cancellableRound(s, nextRecheck, g.now()) != "",
+			CanCancel:   cancellableRound(s, nextRecheck) != "",
 			NextRecheck: nextRecheck,
 			NextProbe:   due,
 		})
@@ -113,13 +113,9 @@ func (g *Guard) updateConfig(revision uint64, cfg Config) error {
 	if interval := seconds(cfg.GatewayRecheckSeconds); interval != oldInterval {
 		next.Auths = maps.Clone(g.state.Auths)
 		for id, a := range next.Auths {
-			anchor := a.LastCheck
-			if a.GatewaySkippedAt.After(anchor) {
-				anchor = a.GatewaySkippedAt
-			}
-			if a.Pending == gatewayRecheck && a.Due.Equal(anchor.Add(oldInterval)) {
+			if a.Pending == gatewayRecheck && a.Due.Equal(a.LastCheck.Add(oldInterval)) {
 				updated := *a
-				updated.Due = anchor.Add(interval)
+				updated.Due = a.LastCheck.Add(interval)
 				next.Auths[id] = &updated
 			}
 		}
@@ -183,7 +179,7 @@ func (g *Guard) Act(action, id string) error {
 		g.signal()
 		return nil
 	case "cancel":
-		round := cancellableRound(s, mismatchRecheckDue(a, s, p, g.state.Config), now)
+		round := cancellableRound(s, mismatchRecheckDue(a, s, p, g.state.Config))
 		if round == "" {
 			return ErrNoQueuedProbe
 		}
@@ -194,11 +190,14 @@ func (g *Guard) Act(action, id string) error {
 		switch round {
 		case "idle":
 			s.IdleSkippedAt = now
-		case mismatchRecheck:
-			s.RecheckSkippedAt = now
-		case gatewayRecheck:
-			g.queueGatewayRecheck(now, s)
-			s.GatewaySkippedAt = now
+		case mismatchRecheck, gatewayRecheck:
+			s.CancelledRecheck = round
+			if round == gatewayRecheck {
+				_, s.CancelledGatewayExpected = gatewayRecheckTarget(g.state.Config, p, s)
+				if j := g.running[id]; j != nil && j.reason == gatewayRecheck && j.revision == g.state.Revision {
+					s.CancelledGatewayExpected = j.Expected
+				}
+			}
 		case "error", "confirm":
 			if s.Trigger.isBusiness() && s.Abnormal == nil {
 				g.release(s)
@@ -238,23 +237,12 @@ func (g *Guard) Act(action, id string) error {
 	return g.save()
 }
 
-func cancellableRound(s *AuthState, nextRecheck, now time.Time) string {
-	switch s.Pending {
-	case "":
-		if !nextRecheck.IsZero() && (s.RecheckSkippedAt.IsZero() || !now.Before(nextRecheck)) {
-			return mismatchRecheck
-		}
-	case gatewayRecheck:
-		if s.GatewaySkippedAt.IsZero() || !now.Before(s.Due) {
-			return gatewayRecheck
-		}
-	case "manual":
-		if s.ManualFrom != "" {
-			return s.ManualFrom
-		}
-		return "manual"
-	default:
-		return s.Pending
+func cancellableRound(s *AuthState, nextRecheck time.Time) string {
+	if s.Pending == "" && !nextRecheck.IsZero() {
+		return mismatchRecheck
 	}
-	return ""
+	if s.Pending == "manual" && s.ManualFrom != "" {
+		return s.ManualFrom
+	}
+	return s.Pending
 }

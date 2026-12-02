@@ -130,8 +130,6 @@ type AuthState struct {
 	Due              time.Time `json:"due,omitzero"`
 	ProbeCooldown    time.Time `json:"probe_cooldown_until,omitzero"`
 	IdleSkippedAt    time.Time `json:"idle_skipped_at,omitzero"`
-	RecheckSkippedAt time.Time `json:"mismatch_recheck_cancelled_at,omitzero"`
-	GatewaySkippedAt time.Time `json:"gateway_recheck_cancelled_at,omitzero"`
 	CancelledRecheck string    `json:"cancelled_recheck,omitempty"`
 	Pending          string    `json:"pending,omitempty"`
 	ManualFrom       string    `json:"manual_from,omitempty"`
@@ -145,7 +143,12 @@ type AuthState struct {
 	Version          string    `json:"version,omitempty"`
 	WatchUntil       time.Time `json:"watch_until,omitzero"`
 
+	// Preserve the gateway recheck target even if its model mapping changes.
+	CancelledGatewayExpected string `json:"cancelled_gateway_expected,omitempty"`
+
 	// Read older cancellations on upgrade. The loader clears these after migrating.
-	LegacyRecheckSkippedAt time.Time `json:"recheck_skipped_at,omitzero"`
-	LegacyGatewaySkippedAt time.Time `json:"gateway_skipped_at,omitzero"`
+	LegacyRecheckSkippedAt      time.Time `json:"recheck_skipped_at,omitzero"`
+	LegacyGatewaySkippedAt      time.Time `json:"gateway_skipped_at,omitzero"`
+	LegacyRescheduledMismatchAt time.Time `json:"mismatch_recheck_cancelled_at,omitzero"`
+	LegacyRescheduledGatewayAt  time.Time `json:"gateway_recheck_cancelled_at,omitzero"`
 }

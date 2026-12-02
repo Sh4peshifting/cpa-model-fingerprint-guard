@@ -37,8 +37,7 @@ func (g *Guard) Observe(request, id, model string, status int, code, text string
 	cfg := g.state.Config
 	p := cfg.Policy(id, a.Provider)
 	s := g.state.Auths[id]
-	waitingAfterSkip := !s.RecheckSkippedAt.IsZero() || !s.GatewaySkippedAt.IsZero()
-	if !p.Enabled || !p.Trigger || s.Isolated && !waitingAfterSkip {
+	if !p.Enabled || !p.Trigger || s.Isolated {
 		return
 	}
 	reason := matchFailure(cfg, status, code, text)
@@ -78,8 +77,7 @@ func (g *Guard) Observe(request, id, model string, status int, code, text string
 	}
 	s.Isolated, s.Held, s.Trigger = true, false, window.first
 	s.Pending, s.Due, s.Retries, s.Consecutive, s.GatewayFailures = "error", now, 0, 0, 0
-	s.ManualFrom, s.CancelledRecheck = "", ""
-	s.RecheckSkippedAt, s.GatewaySkippedAt = time.Time{}, time.Time{}
+	s.ManualFrom = ""
 	g.save()
 	g.signal()
 }
