@@ -2,12 +2,14 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -16,12 +18,15 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from uuid import uuid4
+from zipfile import ZipFile
 
 
 MANAGEMENT_KEY = "fixture-management-only"
 CLIENT_KEY = "fixture-client-only"
-API = "/v0/management/model-fingerprint-guard"
-RESOURCE = "/v0/resource/plugins/model-fingerprint-guard"
+PLUGIN_ID = "model-fingerprint-guard"
+API = "/v0/management/" + PLUGIN_ID
+RESOURCE = "/v0/resource/plugins/" + PLUGIN_ID
 MODEL = "kimi-k3"
 
 
@@ -31,6 +36,19 @@ class Upstream(BaseHTTPRequestHandler):
     sse_faults = set()
     challenge_barrier = None
     full_samples = False
+    store_assets = {}
+
+    def do_GET(self):
+        asset = self.store_assets.get(self.path)
+        if asset is None:
+            self.send_error(404)
+            return
+        data, content_type = asset
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -111,16 +129,32 @@ def wait_for(fn, timeout=16):
 
 
 @contextmanager
-def run_host(binary, directory, flags=()):
+def run_host(binary, directory, container_image=None):
     logfile = directory / "host.log"
+    config = directory / "config" / "host.yaml"
+    args = ["-config", str(config), "-local-model"]
+    proxy = {"HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
+             "NO_PROXY": "127.0.0.1,localhost", "http_proxy": "http://127.0.0.1:1",
+             "https_proxy": "http://127.0.0.1:1", "no_proxy": "127.0.0.1,localhost",
+             "ALL_PROXY": "", "all_proxy": ""}
+    command = [binary, *args]
+    env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "WINDIR") if name in os.environ}
+    env.update(proxy)
+    if container_image:
+        container = f"mfg-test-{uuid4().hex}"
+        command = ["docker", "run", "--rm", "--name", container, "--network", "host",
+                   "--user", f"{os.getuid()}:{os.getgid()}",
+                   "--workdir", str(directory), "--mount", f"type=bind,src={binary},dst=/fixture-cpa,readonly"]
+        for name in ("config", "auth", "plugins", "state"):
+            path = directory / name
+            command.extend(["--mount", f"type=bind,src={path},dst={path}"])
+        for name, value in proxy.items():
+            command.extend(["--env", f"{name}={value}"])
+        command.extend([container_image, "/fixture-cpa", *args])
+        env = None
+
     with logfile.open("w+") as log:
-        env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "WINDIR") if name in os.environ}
-        env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
-                   NO_PROXY="127.0.0.1,localhost")
-        process = subprocess.Popen(
-            [binary, "-config", str(directory / "host.yaml"), "-local-model", *flags],
-            cwd=directory, env=env, stdout=log, stderr=log,
-        )
+        process = subprocess.Popen(command, cwd=directory, env=env, stdout=log, stderr=log)
         try:
             yield
         except BaseException:
@@ -128,7 +162,10 @@ def run_host(binary, directory, flags=()):
             print("\n".join(line for line in log.read().splitlines() if "/state" not in line)[-10000:])
             raise
         finally:
-            process.terminate()
+            if container_image and process.poll() is None:
+                subprocess.run(["docker", "stop", "--time", "10", container], capture_output=True, timeout=15)
+            if process.poll() is None:
+                process.terminate()
             try:
                 process.wait(15)
             except subprocess.TimeoutExpired:
@@ -191,6 +228,49 @@ def get_state(base):
     return None
 
 
+def plugin_info(base):
+    code, body = request(base, "/v0/management/plugins")
+    if code == 200:
+        return next((item for item in json.loads(body)["plugins"] if item["id"] == PLUGIN_ID), None)
+    return None
+
+
+def store_fixture(archive, upstream_port):
+    name = archive.name
+    match = re.fullmatch(r"model-fingerprint-guard_(\d+\.\d+\.\d+)_linux_amd64\.zip", name)
+    if match is None:
+        raise ValueError(f"Expected a versioned Linux amd64 release ZIP: {name}")
+    package = archive.read_bytes()
+    checksum = hashlib.sha256(package).hexdigest()
+    checksums = archive.with_name("checksums.txt").read_text().splitlines()
+    assert f"{checksum}  {name}" in checksums, f"Missing or incorrect checksum for {name}"
+    version = match[1]
+    entry = json.loads((Path(__file__).resolve().parents[1] / "docs" / "plugin-store-entry.json").read_text())
+    origin = f"http://127.0.0.1:{upstream_port}"
+    entry.update(version=version, install={"type": "direct", "artifacts": [{
+        "goos": "linux", "goarch": "amd64", "url": f"{origin}/{name}", "sha256": checksum,
+    }]})
+    Upstream.store_assets = {
+        "/registry.json": (json.dumps({"schema_version": 2, "plugins": [entry]}).encode(), "application/json"),
+        f"/{name}": (package, "application/zip"),
+    }
+    return origin + "/registry.json", version
+
+
+def install_store_package(base, directory, archive, source, version):
+    store = "/v8/management/plugins/store"
+    wait_for(lambda: request(base, "/v0/management/plugins")[0] == 200)
+    assert not list((directory / "plugins").rglob("*.so")), "Fixture already contains a plugin library"
+    source_id = "source-" + hashlib.sha256(source.encode()).hexdigest()[:12]
+    code, body = request(base, f"{store}/{PLUGIN_ID}/install?source={source_id}", "POST", {"version": version})
+    assert code == 200, (code, body)
+    installed = json.loads(body)
+    assert installed["status"] == "installed" and installed["source_id"] == source_id and installed["version"] == version, installed
+    path = directory / "plugins" / "linux" / "amd64" / f"{PLUGIN_ID}-v{version}.so"
+    with ZipFile(archive) as package:
+        assert path.read_bytes() == package.read(f"{PLUGIN_ID}.so"), "Installed library differs from the release archive"
+
+
 def test_live_plugin_config(base, isolated_id):
     path = "/v8/management/config/plugins/configs/model-fingerprint-guard"
     before = get_state(base)
@@ -225,25 +305,29 @@ def test_live_plugin_config(base, isolated_id):
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("--host", type=Path, required=True)
-    args.add_argument("--plugin", type=Path, required=True)
+    plugin = args.add_mutually_exclusive_group(required=True)
+    plugin.add_argument("--plugin", type=Path, help="load an unpacked plugin library")
+    plugin.add_argument("--store-package", type=Path, help="install a release ZIP via the host's plugin store")
     args.add_argument("--browser-test", action="store_true")
+    args.add_argument("--container-image", help="run and recreate the pinned host in a Linux Docker image")
     opts = args.parse_args()
-    host, plugin = opts.host.resolve(), opts.plugin.resolve()
+    host = opts.host.resolve()
     with tempfile.TemporaryDirectory(prefix="mfg-host-") as temp, ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
         tmp = Path(temp)
-        (tmp / "plugins").mkdir()
-        (tmp / "auth").mkdir()
-        shutil.copy(plugin, tmp / "plugins" / plugin.name)
+        for name in ("config", "auth", "plugins", "state"):
+            (tmp / name).mkdir()
+        if opts.plugin:
+            shutil.copy(opts.plugin, tmp / "plugins" / opts.plugin.name)
         th = threading.Thread(target=upstream.serve_forever, daemon=True)
         th.start()
         try:
-            test_host(host, tmp, upstream.server_port, opts.browser_test)
+            test_host(host, tmp, upstream.server_port, opts.browser_test, opts.store_package, opts.container_image)
         finally:
             upstream.shutdown()
             th.join(timeout=5)
 
 
-def test_host(host, tmp, upstream_port, browser_test):
+def test_host(host, tmp, upstream_port, browser_test, archive, container_image):
     host_port = available_port()
     base = f"http://127.0.0.1:{host_port}"
     expires = (datetime.now(timezone.utc) + timedelta(days=8)).isoformat()
@@ -254,7 +338,18 @@ def test_host(host, tmp, upstream_port, browser_test):
             "base_url": f"http://127.0.0.1:{upstream_port}",
             "note": "fixture private note",
         }))
-    (tmp / "host.yaml").write_text(f"""
+    store_source, store_version = store_fixture(archive, upstream_port) if archive else (None, None)
+    store_config = ""
+    if store_source:
+        # Allow HTTP only for this loopback fixture, with no store credentials.
+        store_config = f"""  store-sources: ["{store_source}"]
+  store-auth:
+    - match: "http://127.0.0.1:{upstream_port}/"
+      apply-to: [registry, artifact]
+      type: none
+      allow-insecure: true
+"""
+    (tmp / "config" / "host.yaml").write_text(f"""
 config-version: 8
 server:
   host: 127.0.0.1
@@ -273,7 +368,7 @@ routing:
 plugins:
   enabled: true
   dir: "{(tmp / "plugins").as_posix()}"
-  configs:
+{store_config}  configs:
     model-fingerprint-guard:
       enabled: true
       native-diagnostics: true
@@ -291,8 +386,11 @@ plugins:
         retry_seconds: 30
         jitter_seconds: 0
 """)
-    with run_host(host, tmp):
+    with run_host(host, tmp, container_image):
+        if archive:
+            install_store_package(base, tmp, archive, store_source, store_version)
         initial = wait_for(lambda: next((s for s in [get_state(base)] if s and len(s["auths"]) == 2), None))
+        assert plugin_info(base)["registered"], plugin_info(base)
         auths = {a["name"]: a for a in initial["auths"]}
         a, b = auths["fixture-a.json"]["id"], auths["fixture-b.json"]["id"]
         assert all(x["probeable"] for x in auths.values()), initial
@@ -314,15 +412,14 @@ plugins:
         assert request(base, RESOURCE + "/app.js", key=None)[0] == 200
         plugins_status, plugins = request(base, "/v0/management/plugins")
         assert plugins_status == 200 and RESOURCE.encode() in plugins
-        metadata = next(plugin for plugin in json.loads(plugins)["plugins"] if plugin["id"] == "model-fingerprint-guard")
+        metadata = next(plugin for plugin in json.loads(plugins)["plugins"] if plugin["id"] == PLUGIN_ID)
         fields = {field["name"]: field for field in metadata["config_fields"]}
         assert fields["native-diagnostics"]["type"] == "boolean"
         assert fields["reference-auto-update"]["enum_values"] == ["true", "false"]
         assert fields["reference-refresh-interval"]["default"] == "24h"
-        plugin_info = next(info for info in json.loads(plugins)["plugins"] if info["id"] == "model-fingerprint-guard")
-        assert [menu["path"] for menu in plugin_info["menus"]] == [RESOURCE + "/index.html"], plugin_info["menus"]
-        assert plugin_info["metadata"]["author"] == "Sh4peshifting"
-        assert plugin_info["metadata"]["github_repository"] == "https://github.com/Sh4peshifting/cpa-model-fingerprint-guard"
+        assert [menu["path"] for menu in metadata["menus"]] == [RESOURCE + "/index.html"], metadata["menus"]
+        assert metadata["metadata"]["author"] == "Sh4peshifting"
+        assert metadata["metadata"]["github_repository"] == "https://github.com/Sh4peshifting/cpa-model-fingerprint-guard"
         serialized = json.dumps(initial)
         assert all(secret not in serialized for secret in ["fixture-upstream", "fixture-refresh", "fixture private note", MANAGEMENT_KEY])
         revision = initial["revision"]
@@ -413,7 +510,7 @@ plugins:
         due=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
     )
     state_file.write_text(json.dumps(fixture))
-    with run_host(host, tmp):
+    with run_host(host, tmp, container_image):
         def scheduled_gateway():
             state = get_state(base)
             return state and next((x for x in state["auths"] if x["id"] == a and x.get("pending") == "gateway_recheck"), None)
@@ -426,11 +523,15 @@ plugins:
         else:
             code, body = request(base, API + "/action", "POST", {"action": "cancel", "ids": [a]})
             assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
-        held = next(x for x in get_state(base)["auths"] if x["id"] == a)
+        before_restart = get_state(base)
+        held = next(x for x in before_restart["auths"] if x["id"] == a)
         assert held["isolated"] and held["held"] and held["cancelled_recheck"] == "gateway_recheck", held
         assert not any(held.get(field) for field in ("pending", "running", "can_cancel", "next_probe", "next_recheck")), held
-    with run_host(host, tmp):
+    with run_host(host, tmp, container_image):
         restored = wait_for(lambda: next((s for s in [get_state(base)] if s and len(s["auths"]) == 2), None))
+        assert plugin_info(base)["registered"], plugin_info(base)
+        assert restored["history"] and restored["history"] == before_restart["history"], "Plugin history did not survive restart"
+        assert restored["revision"] == before_restart["revision"], "Plugin configuration did not survive restart"
         held = next(x for x in restored["auths"] if x["id"] == a)
         assert held["isolated"] and held["cancelled_recheck"] == "gateway_recheck" and not held.get("next_probe"), held
         assert call_business(base)[0] == 200
@@ -441,10 +542,18 @@ plugins:
         assert b"server_is_overloaded" in stream, stream[:500]
         sse = wait_for(lambda: next((item for item in get_state(base)["auths"]
                                      if item["id"] == b and item["isolated"]), None))
-        assert sse["trigger"]["error_code"] == "server_is_overloaded", sse
+        # Newer Kimi executors can publish a redacted 502 usage failure ahead of
+        # the client-facing SSE frame. Both must isolate the selected credential.
+        trigger = sse["trigger"]
+        assert (trigger.get("error_code") == "server_is_overloaded"
+                or (trigger["reason"] == "http_status" and trigger.get("http_status") == 502)), sse
         code, body = request(base, API + "/action", "POST", {"action": "release", "ids": [a]})
         assert code == 200 and json.loads(body)["results"][a] == "", (code, body)
         test_inventory_changes(base, upstream_port)
+    if archive:
+        print(f"Store: {archive.name} installed and registered, management resources and hot reconfiguration passed")
+    if container_image:
+        print("Docker: recreated containers discovered the installed plugin and restored configuration, history, and isolation")
     print("Pinned CLIProxyAPI: plugin ABI, pinned challenges, HTTP 503 cooldown, gateway recheck cancellation and restart, and SSE isolation passed")
 
 

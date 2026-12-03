@@ -25,8 +25,10 @@ jobs:
           git init -q /tmp/lm-detector
           git -C /tmp/lm-detector fetch -q --depth 1 https://github.com/Ikaleio/lm-detector.git e0472890bea827d15ca883636a77d4c10bbe843b
           git -C /tmp/lm-detector checkout -q --detach FETCH_HEAD
-          git clone --depth 1 --branch v8.1.2 https://github.com/router-for-me/CLIProxyAPI.git /tmp/cliproxyapi
-          test "$(git -C /tmp/cliproxyapi rev-parse HEAD)" = 85225381d89915595598ed13766cd79890c03a84
+          git clone --depth 1 --branch v8.1.2 https://github.com/router-for-me/CLIProxyAPI.git /tmp/cliproxyapi-v8.1.2
+          test "$(git -C /tmp/cliproxyapi-v8.1.2 rev-parse HEAD)" = 85225381d89915595598ed13766cd79890c03a84
+          git clone --depth 1 --branch v8.1.12 https://github.com/router-for-me/CLIProxyAPI.git /tmp/cliproxyapi-v8.1.12
+          test "$(git -C /tmp/cliproxyapi-v8.1.12 rev-parse HEAD)" = 1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd
       - name: Verify source
         env:
           MFG_TEST_REFERENCE: /tmp/lm-detector/data
@@ -38,11 +40,17 @@ jobs:
           node --check cmd/model-fingerprint-guard/web/app.js
           node --check tests/browser.mjs
           git diff --check
-      - name: Build and exercise plugin in CLIProxyAPI
+      - name: Install the same release ZIP in both CLIProxyAPI versions
         env:
           MFG_REFERENCE_REPO: /tmp/lm-detector
           MFG_CHROMIUM: google-chrome
         run: |
-          (cd /tmp/cliproxyapi && CGO_ENABLED=1 go build -o /tmp/cli-proxy-api ./cmd/server)
-          artifact="$(./scripts/build.sh)"
-          python3 tests/host_integration.py --host /tmp/cli-proxy-api --plugin "$artifact" --browser-test
+          version="$(cat VERSION)"
+          artifact="$(MFG_VERSION="$version" ./scripts/build.sh)"
+          package="$(python3 scripts/package-release.py zip --version "$version" --target linux-amd64 --library "$artifact" --out /tmp/mfg-release)"
+          python3 scripts/package-release.py checksums --version "$version" --target linux-amd64 --out /tmp/mfg-release
+          MFG_RELEASE_DIR=/tmp/mfg-release MFG_RELEASE_VERSION="$version" go test ./tests/store
+          for host_version in v8.1.2 v8.1.12; do
+            (cd "/tmp/cliproxyapi-$host_version" && CGO_ENABLED=1 go build -o "/tmp/cli-proxy-api-$host_version" ./cmd/server)
+            python3 tests/host_integration.py --host "/tmp/cli-proxy-api-$host_version" --store-package "$package" --browser-test
+          done

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,11 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginID = "model-fingerprint-guard"
+const (
+	pluginID = "model-fingerprint-guard"
+	// Advertise the wire contract implemented here, independently of the SDK's latest schema.
+	pluginSchemaVersion uint32 = 10
+)
 
 var releaseVersion = "0.1.0-dev"
 
@@ -34,18 +39,30 @@ var (
 	lifecycle sync.Mutex
 )
 
-func loadPlugin(input []byte, call cpa.Call) (any, error) {
+func decodeLifecycleRequest(input []byte) ([]byte, error) {
 	var req struct {
-		Config []byte `json:"config_yaml"`
-		Schema uint32 `json:"schema_version"`
+		Config []byte  `json:"config_yaml"`
+		Schema *uint32 `json:"schema_version"`
 	}
 	if err := json.Unmarshal(input, &req); err != nil {
+		return nil, fmt.Errorf("invalid plugin lifecycle request: %w", err)
+	}
+	if req.Schema == nil || *req.Schema == 0 {
+		return nil, errors.New("host RPC schema_version is required and must be a positive integer")
+	}
+	if *req.Schema < pluginSchemaVersion {
+		return nil, fmt.Errorf("host RPC schema_version %d is unsupported: plugin requires schema %d or later", *req.Schema, pluginSchemaVersion)
+	}
+	// A newer host selects the contract declared in the registration response.
+	return req.Config, nil
+}
+
+func loadPlugin(input []byte, call cpa.Call) (any, error) {
+	config, err := decodeLifecycleRequest(input)
+	if err != nil {
 		return nil, err
 	}
-	if req.Schema != pluginabi.SchemaVersion {
-		return nil, errors.New("requires the CLIProxyAPI v8.1.2 plugin schema")
-	}
-	o, err := decodePluginOptions(req.Config)
+	o, err := decodePluginOptions(config)
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
 	if old := instance.Load(); old != nil {
@@ -76,7 +93,7 @@ func loadPlugin(input []byte, call cpa.Call) (any, error) {
 
 func registration() any {
 	return map[string]any{
-		"schema_version": pluginabi.SchemaVersion,
+		"schema_version": pluginSchemaVersion,
 		"metadata": pluginapi.Metadata{
 			Name: "模型指纹守卫", Version: releaseVersion, Author: "Sh4peshifting",
 			GitHubRepository: "https://github.com/Sh4peshifting/cpa-model-fingerprint-guard",

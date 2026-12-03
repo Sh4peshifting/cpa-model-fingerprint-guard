@@ -1,6 +1,6 @@
 # 模型指纹守卫
 
-`model-fingerprint-guard` 是 CLIProxyAPI v8.1.2 的独立动态库插件。它用 lm-detector 生成三次随机数挑战并在本机评分，结合空闲检测和上游异常，识别疑似模型替换和降级。插件在原生宿主和官方管理面板 v1.29.1 上提供隔离、检测队列、审计和简体中文管理页。发布动态库内嵌页面和参考库，共用宿主端口。
+`model-fingerprint-guard` 是 CLIProxyAPI 的独立动态库插件。同一份 Linux amd64 发布包已在 v8.1.2 和 v8.1.12 上验证。它用 lm-detector 生成三次随机数挑战并在本机评分，结合空闲检测和上游异常，识别疑似模型替换和降级。插件在原生宿主和官方管理面板 v1.29.1 上提供隔离、检测队列、审计和简体中文管理页。发布动态库内嵌页面和参考库，共用宿主端口。
 
 ## 当前能力
 
@@ -30,9 +30,11 @@
 
 CPA 管理面板插件商店搜索 Model Fingerprint Guard，安装后可在面板左侧打开**模型指纹守卫**。
 
+在 v8.1.12 上请选择包含 RPC schema 协商修复的发布包。插件始终声明 RPC schema 10，宿主还需支持 C ABI 1。使用更新的宿主时也需要满足这些条件，实际验证版本见 [宿主兼容性](docs/compatibility.md)。
+
 ### 手动安装
 
-1. 使用支持原生插件的 CLIProxyAPI v8.1.2 发行版。从本仓库 Releases 下载并解压对应平台的 ZIP，或使用本地构建产物。复制动态库到宿主的 `plugins.dir`。保留文件名中的 `model-fingerprint-guard` ID。
+1. 使用支持原生插件的 CLIProxyAPI v8.1.2 或 v8.1.12。从本仓库 Releases 下载并解压对应平台的 ZIP，或使用本地构建产物。复制动态库到宿主的 `plugins.dir`。保留文件名中的 `model-fingerprint-guard` ID。
 2. 将 [示例配置](config.example.yaml) 的 `plugins` 段合并到宿主 YAML。为该宿主实例设置唯一的 `state-dir`，并通过宿主配置管理密钥和远程访问策略。
 3. 启动或重启宿主。在官方管理面板的插件资源菜单打开“模型指纹守卫”。也可直接访问 `/v0/resource/plugins/model-fingerprint-guard/index.html`。同源访问时，如果已在面板中勾选“记住密码”并登录当前宿主，插件会自动验证该密钥。会话不可用或验证失败时，可在登录卡片手动输入宿主管理密钥。插件使用的密钥只保留在当前页面内存中。
 4. 为要检测的提供商或认证配置请求模型、预期模型，然后开启全局检测。原版宿主的 `native-diagnostics: true` 仅适用于经过核对的原生 OAuth 路由。要求稳定别名映射、禁用会改变诊断路由或模型的其他插件或规则。以 [兼容性说明](docs/compatibility.md) 为准。
@@ -81,6 +83,30 @@ CPA 管理面板插件商店搜索 Model Fingerprint Guard，安装后可在面�
 
 确认不一致后的自动复检沿用原记录的请求模型和预期指纹，从确认时间或最近检测完成时间起算。间隔届满后由下一轮扫描按并发限制安排。全局和该认证的检测需保持开启，宿主已停用的认证由宿主控制。可在“检测设置”的“扫描与复检”分组调整“不一致复检间隔（秒）”。
 
+### Docker 持久化
+
+在现有 Compose 服务上持久挂载宿主的插件安装目录和本插件的状态目录，并继续保留宿主配置与认证目录的挂载。以下示例使用宿主机的两个独立目录，容器内路径应分别与 `plugins.dir` 和 `state-dir` 一致。
+
+```yaml
+volumes:
+  - ./plugins:/CLIProxyAPI/plugins
+  - ./fingerprint-state:/CLIProxyAPI/fingerprint-state
+```
+
+在 CPA 配置中设置相同的容器内路径。
+
+```yaml
+plugins:
+  enabled: true
+  dir: /CLIProxyAPI/plugins
+  configs:
+    model-fingerprint-guard:
+      enabled: true
+      state-dir: /CLIProxyAPI/fingerprint-state
+```
+
+确认容器进程可写这些目录。商店安装将动态库写入 `plugins.dir` 下的平台子目录，检测记录、隔离和插件设置保存在 `state-dir`。升级或重建容器时复用原挂载，启动后查询 `GET /v0/management/plugins`，确认 `registered=true`，再打开管理页核对原有记录和隔离状态。
+
 ## 管理接口分页
 
 `POST /v0/management/model-fingerprint-guard/state` 接受两套独立分页参数。使用宿主管理密钥认证，与插件页面的其他管理请求相同。
@@ -114,7 +140,7 @@ GitHub Actions 每周查询 lm-detector Go SDK 的更新，Dependabot 负责发�
 
 ## 升级、卸载与排查
 
-升级前备份状态目录。停止宿主、替换同 ID 的动态库，再启动宿主并核对认证隔离清单。CLIProxyAPI 支持逻辑热替换，原生库实际映射和跨版本状态交接存在限制，维护窗口升级可以保留隔离边界。
+升级前备份 `state-dir` 和宿主配置。通过商店升级时沿用同一个 `plugins.dir` 和 `state-dir`，并按宿主提示重启。手动升级时停止宿主、替换同 ID 的动态库，再启动宿主并核对认证隔离清单。若先升级到报价 schema 11 的宿主，应配套使用包含协商修复的插件包。CLIProxyAPI 支持逻辑热替换，原生库实际映射和跨版本状态交接存在限制，维护窗口升级可以保留隔离边界。
 
 卸载前先用宿主原有认证管理功能停用仍不能接收业务的认证。禁用该插件或在停止宿主后移除动态库。备份或保留 `state-dir` 可供以后恢复。隔离是插件施加的调度条件，卸载插件后该条件随之解除。
 
@@ -132,12 +158,18 @@ go test ./...
 go vet ./...
 go test -race ./...
 node --check cmd/model-fingerprint-guard/web/app.js
-MFG_TEST_REFERENCE=/absolute/path/to/lm-detector/data go test ./internal/fingerprint
-python3 tests/host_integration.py --host /absolute/path/to/cli-proxy-api \
-  --plugin dist/linux-amd64/model-fingerprint-guard-v0.1.0-dev.so --browser-test
+MFG_TEST_REFERENCE=/absolute/path/to/lm-detector/data go test ./...
+version="$(cat VERSION)"
+artifact="$(MFG_VERSION="$version" ./scripts/build.sh)"
+package="$(python3 scripts/package-release.py zip --version "$version" --target linux-amd64 --library "$artifact" --out dist/release)"
+python3 scripts/package-release.py checksums --version "$version" --target linux-amd64 --out dist/release
+for host_version in v8.1.2 v8.1.12; do
+  python3 tests/host_integration.py --host "/absolute/path/to/cli-proxy-api-$host_version" \
+    --store-package "$package" --browser-test
+done
 ```
 
-集成测试使用固定提交的真实 CLIProxyAPI、临时认证目录和本地模拟认证。浏览器测试需要 Chromium 与 Node.js 22 以上。项目使用 MIT 许可证，随发布包提供 [第三方许可证](licenses/)。
+集成测试使用两个固定提交构建的真实 CLIProxyAPI、同一份 ZIP、回环商店源和本地模拟上游。用 `--container-image debian:bookworm-slim` 可在 Linux Docker 容器内执行同一套流程，每次启动创建新容器并复用持久目录。容器镜像的 glibc 版本须能运行宿主和插件二进制。浏览器测试需要 Chromium 与 Node.js 22 以上。项目使用 MIT 许可证，随发布包提供 [第三方许可证](licenses/)。
 
 ## 致谢
 
