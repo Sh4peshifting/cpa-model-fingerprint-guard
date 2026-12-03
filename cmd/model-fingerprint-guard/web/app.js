@@ -3,6 +3,40 @@
 const apiBase = '/v0/management/model-fingerprint-guard';
 const byId = id => document.getElementById(id);
 
+const panelThemeColors = {
+  '--page': ['--bg-secondary'],
+  '--surface': ['--bg-primary'],
+  '--subtle': ['--bg-tertiary'],
+  '--floating': ['--floating-surface'],
+  '--text': ['--text-primary'],
+  '--muted': ['--text-secondary'],
+  '--border': ['--border-color'],
+  '--control-border': ['--border-primary'],
+  '--accent': ['--primary-color'],
+  '--action': ['--primary-solid', '--primary-color'],
+  '--action-hover': ['--primary-solid-hover', '--primary-hover'],
+  '--action-text': ['--primary-contrast'],
+  '--success-bg': ['--success-badge-bg'],
+  '--success-text': ['--success-badge-text'],
+  '--warning-bg': ['--warning-bg'],
+  '--warning-text': ['--warning-text'],
+  '--error-bg': ['--failure-badge-bg'],
+  '--error-text': ['--failure-badge-text'],
+  '--info-bg': ['--count-badge-bg'],
+  '--info-text': ['--info-color'],
+  '--detection-match': ['--viz-success'],
+  '--detection-mismatch': ['--viz-failure'],
+  '--detection-failed': ['--quota-medium-color'],
+};
+
+function isThemeColor(value) {
+  // Computed custom properties already resolve aliases in the panel. Skip values
+  // that would resolve against the plugin's own styles or reset the declaration.
+  return CSS.supports('color', value) &&
+    !/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(value) &&
+    !/\b(?:var|env|attr)\s*\(|\bcurrentcolor\b/i.test(value);
+}
+
 function initializeTheme() {
   const root = document.documentElement;
   let panelRoot;
@@ -15,6 +49,12 @@ function initializeTheme() {
     const sync = () => {
       const theme = panelRoot.dataset.theme;
       root.dataset.theme = theme === 'white' || theme === 'dark' ? theme : 'light';
+      const colors = window.parent.getComputedStyle(panelRoot);
+      for (const [target, sources] of Object.entries(panelThemeColors)) {
+        const value = sources.map(name => colors.getPropertyValue(name).trim()).find(isThemeColor);
+        if (value) root.style.setProperty(target, value);
+        else root.style.removeProperty(target);
+      }
     };
     const observer = new MutationObserver(sync);
     observer.observe(panelRoot, { attributes: true, attributeFilter: ['data-theme'] });

@@ -1,28 +1,29 @@
-/* Palette and component proportions follow CLIProxyAPI Management Center v1.29.1. */
+/* Built-in colors follow CLIProxyAPI Management Center v1.29.4. */
 :root {
   color-scheme: light;
-  --page: #faf9f5;
-  --surface: #f0eee8;
-  --subtle: #e9e6df;
-  --floating: #fffdf9;
-  --text: #2d2a26;
-  --muted: #6d6760;
-  --border: #e3e1db;
-  --control-border: #d5d2cb;
-  --action: #6c665e;
-  --action-hover: #565049;
+  --page: #efece5;
+  --surface: #fbfaf6;
+  --subtle: #e9e6de;
+  --floating: #fff;
+  --text: #16161a;
+  --muted: #4d4c52;
+  --border: #e0dcd2;
+  --control-border: #cdc8bc;
+  --accent: #0e3f66;
+  --action: #0e3f66;
+  --action-hover: #15507f;
   --action-text: #fff;
-  --success-bg: #d1fae5;
-  --success-text: #065f46;
-  --warning-bg: #f6ecd7;
-  --warning-text: #784713;
-  --error-bg: #f7e7e2;
-  --error-text: #8a3a30;
-  --info-bg: #e4edf9;
-  --info-text: #2c5680;
-  --detection-match: #22c55e;
-  --detection-mismatch: #ef4444;
-  --detection-failed: #facc15;
+  --success-bg: rgb(27 125 82 / .1);
+  --success-text: #165f3f;
+  --warning-bg: rgb(180 83 9 / .1);
+  --warning-text: #8a4005;
+  --error-bg: rgb(196 58 44 / .1);
+  --error-text: #9e2e22;
+  --info-bg: rgb(14 63 102 / .1);
+  --info-text: #0e3f66;
+  --detection-match: #10b981;
+  --detection-mismatch: #c65746;
+  --detection-failed: #e0aa14;
   --shadow: 0 1px 2px rgb(0 0 0 / .08);
 
   background: var(--page);
@@ -33,36 +34,40 @@
 :root[data-theme="white"] {
   --page: #fff;
   --surface: #fff;
-  --subtle: #f6f6f6;
-  --floating: #fff;
-  --border: #e5e5e5;
+  --subtle: #f5f5f5;
+  --border: #e6e6e6;
   --control-border: #d9d9d9;
+  --success-bg: rgb(27 125 82 / .08);
+  --warning-bg: rgb(180 83 9 / .08);
+  --error-bg: rgb(196 58 44 / .08);
+  --info-bg: rgb(14 63 102 / .09);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
   --page: #151412;
-  --surface: #1d1b18;
-  --subtle: #262320;
-  --floating: #2a2723;
-  --text: #f6f4f1;
-  --muted: #c9c3bb;
-  --border: #3a3530;
-  --control-border: #4a453f;
-  --action: #b2aca4;
-  --action-hover: #c9c3bb;
-  --action-text: #201d1a;
-  --success-bg: #153329;
-  --success-text: #6ee7b7;
-  --warning-bg: #3d2d19;
-  --warning-text: #fcd34d;
-  --error-bg: #412824;
-  --error-text: #f1b0a6;
-  --info-bg: #24354a;
-  --info-text: #b1d3fa;
-  --detection-match: var(--success-text);
-  --detection-mismatch: var(--error-text);
-  --detection-failed: var(--warning-text);
+  --surface: #16171b;
+  --subtle: #1f2025;
+  --floating: #1f2026;
+  --text: #eeeef2;
+  --muted: #adaeb8;
+  --border: #2a2b32;
+  --control-border: #383a44;
+  --accent: #5fa8de;
+  --action: #1d5f8f;
+  --action-hover: #246ea4;
+  --action-text: #f1f7fc;
+  --success-bg: rgb(63 182 127 / .14);
+  --success-text: #73d0a4;
+  --warning-bg: rgb(237 169 58 / .14);
+  --warning-text: #f4c473;
+  --error-bg: rgb(238 106 88 / .16);
+  --error-text: #f59a8c;
+  --info-bg: rgb(95 168 222 / .18);
+  --info-text: #5fa8de;
+  --detection-match: #0fae78;
+  --detection-mismatch: #cf4b3a;
+  --detection-failed: #ffd862;
   --shadow: 0 1px 3px rgb(0 0 0 / .3);
 }
 
@@ -113,7 +118,7 @@ p { margin: 0; color: var(--muted); }
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  color: var(--action);
+  color: var(--accent);
   font-size: 24px;
 }
 
@@ -136,7 +141,7 @@ button {
   white-space: nowrap;
 }
 
-button:hover:not(:disabled) { background: var(--floating); border-color: var(--action); }
+button:hover:not(:disabled) { background: var(--floating); border-color: var(--accent); }
 button:disabled { cursor: not-allowed; opacity: .6; }
 button.primary { color: var(--action-text); background: var(--action); border-color: var(--action); }
 button.primary:hover:not(:disabled) { background: var(--action-hover); border-color: var(--action-hover); }
@@ -148,7 +153,7 @@ button.icon-button { width: 38px; padding: 0; font-size: 16px; }
 input:not([type="checkbox"]), select, textarea { background: var(--page); }
 input::placeholder { color: var(--muted); }
 input[type="checkbox"] { margin: 0; accent-color: var(--action); }
-:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 label { display: grid; gap: 6px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 label > :is(input, select, textarea) { width: 100%; min-width: 0; }
@@ -350,8 +355,8 @@ nav button[aria-selected="true"], nav button:hover:not(:disabled) {
 .selection-check input:checked:not(:indeterminate) + .selection-box .icon { display: block; }
 .selection-check input:indeterminate + .selection-box::after { content: ""; width: 9px; height: 2px; background: currentColor; }
 .selection-check:hover input:not(:disabled) + .selection-box, .selection-check input:focus-visible + .selection-box {
-  border-color: var(--action);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--action) 20%, transparent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .batch-actions {
   position: fixed;
@@ -428,7 +433,7 @@ td .row-actions { min-width: 210px; }
 
 .auth-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 314px), 1fr)); gap: 12px; }
 .auth-card { display: flex; flex-direction: column; min-width: 0; gap: 14px; }
-.auth-card:has(input:checked) { border-color: var(--action); box-shadow: 0 0 0 1px color-mix(in srgb, var(--action) 40%, transparent); }
+.auth-card:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
 #auth-rows tr:has(input:checked) { background: var(--surface); }
 .auth-heading { display: flex; align-items: center; gap: 8px; }
 .auth-identity { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -567,7 +572,7 @@ dialog::backdrop { background: rgb(21 20 18 / .52); }
   color: var(--text);
 }
 .settings-categories button[aria-selected="true"] {
-  background: color-mix(in srgb, var(--action) 10%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--text);
   font-weight: 650;
 }
@@ -576,7 +581,7 @@ dialog::backdrop { background: rgb(21 20 18 / .52); }
   inset: auto 24% 0;
   height: 2px;
   border-radius: 2px;
-  background: var(--action);
+  background: var(--accent);
   content: '';
 }
 .settings-groups [role="tabpanel"] { display: grid; gap: 12px; }
