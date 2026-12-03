@@ -4,7 +4,8 @@
 | --- | --- | --- |
 | CLIProxyAPI | v8.1.2，C ABI 1，宿主报价 RPC schema 10 | `85225381d89915595598ed13766cd79890c03a84` |
 | CLIProxyAPI | v8.1.12，C ABI 1，宿主报价 RPC schema 11 | `1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd` |
-| CLIProxyAPI 管理面板 | v1.29.1 | `3128b0ba10ae425d243f52e865b96e7e7c518291` |
+| CLIProxyAPI 管理面板 | v1.29.1，旧主题变量 | `3128b0ba10ae425d243f52e865b96e7e7c518291` |
+| CLIProxyAPI 管理面板 | v1.29.4，新主题变量及内置配色来源 | `69a8e6291f17c81df26d66bdded6dba713702ac1` |
 | lm-detector Go SDK、参考库 | `v0.2.1-0.20261123065740-e0472890bea8` | `e0472890bea827d15ca883636a77d4c10bbe843b` |
 
 宿主通过 C ABI 加载共享库。以 `internal/pluginhost/testdata/loader_unix_reload_plugin` 的 Go 示例和 `sdk/pluginabi`、`sdk/pluginapi` 为准。宿主和插件分别构建。
@@ -15,7 +16,7 @@
 - `host.model.execute` 的 `auth_id` 能锁定认证，但常规执行路径仍检查原生冷却。OpenAI 兼容配置认证的模型别名可展开到多个上游模型。原生回调无法要求拒绝模型池。
 - `usage.handle` 提供实际 Auth ID 和失败详情，异步交付。`request.complete` 是整次执行的异步终态。`response.intercept_stream_chunk` 只会看到宿主实际转发到该钩子的流。`response.intercept_after` 只覆盖成功响应。
 - 资源菜单通过 `management.register` 注册。面板的 `PluginResourcePage` 用 iframe 打开资源。资源入口公开，插件管理数据走带宿主管理身份验证的 `/v0/management` 路由。自动登录只读取同源面板 v1.29.1 保存的当前实例会话，要求“记住密码”和已登录标记，密钥通过既有宿主接口验证。
-- 同源嵌入时，插件页跟随官方面板的暖灰、纯白和深色主题。面板刷新会重新挂载插件 iframe。直接打开资源页或跨源嵌入时，插件页根据浏览器的明暗偏好切换。
+- 同源嵌入时，插件在打开时和父页面根元素的 `data-theme` 变化时读取指定的颜色变量。主按钮优先用 `--primary-solid` 和 `--primary-solid-hover`，其次用旧版的 `--primary-color` 和 `--primary-hover`。焦点环等强调色使用 `--primary-color`。缺失或无效值逐项回退到当前主题的 v1.29.4 内置配色。面板刷新会重新挂载插件 iframe。直接打开或跨源嵌入时，插件使用浏览器的明暗偏好和内置配色。[v1.29.1 主题源码](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/3128b0ba10ae425d243f52e865b96e7e7c518291/src/styles/themes.scss) · [v1.29.4 主题源码](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/69a8e6291f17c81df26d66bdded6dba713702ac1/src/styles/themes.scss)
 - 插件管理请求携带浏览器已有的同源会话 Cookie，支持使用 Cloudflare Access 保护的同源部署。自动登录和手动登录都由 CLIProxyAPI 验证管理密钥。
 
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.2) · [官方管理面板](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/tree/v1.29.1) · [lm-detector](https://github.com/Ikaleio/lm-detector/tree/e0472890bea827d15ca883636a77d4c10bbe843b)
@@ -38,6 +39,8 @@
 本地验证环境为 Linux amd64、Go 1.26.11，两个宿主从上表固定提交构建。使用发布流程的 manylinux2014 环境构建一份 Linux amd64 ZIP，校验 SHA-256，并检查动态库引用的 glibc 符号版本满足 glibc 2.17 基线。在较新的发行版上直接运行构建脚本会使用本机 glibc，产物要求可能更高。GitHub Actions 配置覆盖 Linux amd64/arm64、macOS amd64/arm64、Windows amd64/arm64 与 FreeBSD amd64。其他平台的实际加载、表中以外的宿主版本及线上商店下载未经本轮验证。
 
 本地验收运行了 Go 单元测试、vet 和 race。两版宿主均通过真实商店接口从回环商店源安装同一份 ZIP，验证 `registered=true`、管理路由、有效配置热重载与拒绝无效配置。Chromium 直接打开插件页并测试同源 iframe，菜单以宿主插件列表验证。Docker 用例每次启动都创建新容器，通过持久挂载的 `plugins.dir` 重新发现已安装的插件，并从 `state-dir` 恢复配置修订号、检测历史和隔离状态。
+
+主题回归测试使用真实宿主返回的插件资源和原有 CSP。在 Chromium 中读取实际渲染的页面背景和主按钮颜色，覆盖同源切换和重新打开、旧版变量、新版变量优先、无效值回退，以及独立打开与跨源嵌入时的明暗偏好。另在 CLIProxyAPI v8.1.12 上用两个版本的官方 `management.html` 验证登录、从菜单打开插件，以及在同一个 iframe 中切换纯白、浅色和深色配色。
 
 本地 Kimi 模拟上游还验证了三次并行的精确认证调用、管理权限、HTTP 503 冷却与隔离，以及 HTTP 200 SSE 的异常归属。v8.1.12 的 Kimi 执行器可先发出隐去业务内容的 HTTP 502 用量事件，客户流仍携带原来的 `server_is_overloaded`。集成用例检查两种事件形式均归属实际认证。
 

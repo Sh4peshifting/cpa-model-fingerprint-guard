@@ -8,10 +8,57 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const pluginPath = '/v0/resource/plugins/model-fingerprint-guard/index.html';
 const pluginURL = process.argv[2] + pluginPath;
 const fixtureKey = 'fixture-management-only';
+const lightColors = { theme: 'light', page: 'rgb(239, 236, 229)', button: 'rgb(14, 63, 102)' };
+const darkColors = { theme: 'dark', page: 'rgb(21, 20, 18)', button: 'rgb(29, 95, 143)' };
+const legacyColors = { theme: 'light', page: 'rgb(250, 249, 245)', button: 'rgb(139, 134, 128)' };
 const manualLogin = `(() => {
   document.getElementById('key').value = ${JSON.stringify(fixtureKey)};
   document.getElementById('login').requestSubmit();
 })()`;
+
+// Model the declarations in the two pinned themes.scss versions. Some colors
+// differ from the built-ins so the assertions require a real cross-document read.
+const panelThemeStyles = `
+:root {
+  --bg-secondary: #faf9f5;
+  --bg-primary: #f0eee8;
+  --text-primary: #2d2a26;
+  --border-color: #e3e1db;
+  --primary-color: #8b8680;
+  --primary-hover: #7f7a74;
+  --primary-contrast: white;
+  --failure-badge-bg: rgba(198, 87, 70, .14);
+  --failure-badge-text: #8a3a30;
+  --action: magenta;
+}
+:root[data-theme='dark'] {
+  --bg-secondary: #181a1e;
+  --primary-color: #5fa8de;
+  --primary-hover: #7bbbe8;
+  --primary-solid: #226394;
+  --primary-solid-hover: #2b75a9;
+  --primary-contrast: #f1f7fc;
+}
+:root[data-theme='white'] {
+  --bg-secondary: white;
+  --primary-color: #244563;
+  --primary-solid: var(--primary-color);
+  --primary-hover: #15507f;
+  --primary-solid-hover: 12px;
+}
+`;
+
+function readColors(doc) {
+  const button = doc?.getElementById('connect');
+  if (!button) return;
+  const root = doc.documentElement;
+  const view = doc.defaultView;
+  return {
+    theme: root.dataset.theme,
+    page: view.getComputedStyle(root).backgroundColor,
+    button: view.getComputedStyle(button).backgroundColor,
+  };
+}
 
 // Mirror the v1.29.1 panel's remembered Zustand record using fixture credentials.
 function panelRecord(host, state) {
@@ -27,13 +74,13 @@ const chrome = spawn(process.env.MFG_CHROMIUM || 'chromium', [
 chrome.on('error', error => console.error(error.message));
 const exit = new Promise(resolve => chrome.once('close', resolve));
 
-async function until(check) {
+async function until(check, timeoutMessage = 'Timed out waiting for the browser flow') {
   for (let attempt = 0; attempt < 75; attempt++) {
     const result = await check();
     if (result) return result;
     await sleep(150);
   }
-  assert.fail('Timed out waiting for the browser flow');
+  assert.fail(timeoutMessage);
 }
 
 try {
@@ -68,22 +115,42 @@ try {
       socket.send(JSON.stringify({ id: sequence, method, params }));
     });
   }
-  async function evaluate(expression) {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  async function evaluate(expression, contextId) {
+    const result = await send('Runtime.evaluate', { expression, contextId, returnByValue: true, awaitPromise: true });
     if (result.exceptionDetails) {
       throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     }
     return result.result.value;
   }
-  async function hover(selector) {
+  async function hover(selector, frameSelector) {
     const point = await evaluate(`(async () => {
-      const target = document.querySelector(${JSON.stringify(selector)});
+      const frame = ${frameSelector ? `document.querySelector(${JSON.stringify(frameSelector)})` : 'null'};
+      frame?.scrollIntoView({ block: 'center', inline: 'center' });
+      const target = (frame?.contentDocument || document).querySelector(${JSON.stringify(selector)});
       target.scrollIntoView({ block: 'center', inline: 'center' });
       await new Promise(resolve => requestAnimationFrame(resolve));
       const { x, y, width, height } = target.getBoundingClientRect();
-      return { x: x + width / 2, y: y + height / 2 };
+      const offset = frame?.getBoundingClientRect();
+      return { x: x + width / 2 + (offset ? offset.x + frame.clientLeft : 0),
+        y: y + height / 2 + (offset ? offset.y + frame.clientTop : 0) };
     })()`);
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  }
+  const colorsIn = doc => `(${readColors.toString()})(${doc})`;
+  async function checkColors(expected, read = () => evaluate(colorsIn('document'))) {
+    await until(async () => {
+      const actual = await read();
+      return actual?.theme === expected.theme && actual.page === expected.page && actual.button === expected.button;
+    }, `Expected rendered colors ${JSON.stringify(expected)}`);
+  }
+  const frameColors = () => evaluate(colorsIn("document.querySelector('#theme-fixture').contentDocument"));
+  async function checkFrameHover(expected) {
+    await hover('#connect', '#theme-fixture');
+    const mouseOverButton = `document.querySelector('#theme-fixture').contentDocument.getElementById('connect').matches(':hover')`;
+    await until(() => evaluate(mouseOverButton));
+    await until(async () => (await frameColors()).button === expected, `Expected hover color ${expected}`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+    await until(async () => !await evaluate(mouseOverButton));
   }
   async function checkDetectionTooltip(selector) {
     await hover(selector);
@@ -110,11 +177,19 @@ try {
     await until(() => evaluate(`!document.getElementById('${kind}-next').disabled`));
   }
   const emulateTheme = value => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+  const resource = await fetch(pluginURL);
+  assert.equal(resource.headers.get('Content-Security-Policy'),
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'");
+  await resource.body.cancel();
   await emulateTheme('light');
   await send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: pluginURL });
   await until(() => evaluate('document.readyState === "complete" && !!document.querySelector("#login")'));
-  assert.equal(await evaluate('getComputedStyle(document.documentElement).backgroundColor'), 'rgb(250, 249, 245)');
+  await checkColors(lightColors);
+  await emulateTheme('dark');
+  await checkColors(darkColors);
+  await emulateTheme('light');
+  await checkColors(lightColors);
   const centeredLogin = `(() => {
     const { x, y, width, height } = document.getElementById('login').getBoundingClientRect();
     return width > 0 && Math.abs(x + width / 2 - innerWidth / 2) < 8
@@ -131,9 +206,6 @@ try {
   assert.equal(await evaluate('document.getElementById("runtime-native").textContent'), '开启');
   assert.equal(await evaluate('document.getElementById("runtime-auto-update").textContent'), '关闭');
   assert.equal(await evaluate('document.getElementById("runtime-refresh-interval").textContent'), '暂停（已配置 24h0m0s）');
-  await emulateTheme('dark');
-  await until(() => evaluate('getComputedStyle(document.documentElement).backgroundColor === "rgb(21, 20, 18)"'));
-  await emulateTheme('light');
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   assert.equal(await evaluate('getComputedStyle(document.querySelector("nav"), "::before").transitionDuration'), '0.2s');
   await evaluate(`(() => {
@@ -265,7 +337,7 @@ try {
   await evaluate('document.querySelector("[data-tab=auth]").click()');
   assert.equal(await evaluate('document.querySelectorAll("#auth-cards article").length'), 2);
   await until(() => evaluate('document.querySelector("#auth-provider option[value=kimi]") !== null && cooldownDeadlines instanceof Map'));
-  assert.equal(await evaluate('getComputedStyle(document.querySelector("#auth-cards .detection-square.failed")).backgroundColor'), 'rgb(250, 204, 21)');
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("#auth-cards .detection-square.failed")).backgroundColor'), 'rgb(224, 170, 20)');
   assert(await evaluate('document.querySelector("#auth-cards article").textContent.includes("预期 / 识别模型")'));
   assert.equal(await evaluate('document.querySelector("#auth-cards article .badge.pending")?.textContent'), '待恢复复检');
   const failedSquares = await evaluate('document.querySelectorAll("#auth-cards .detection-squares .failed").length');
@@ -457,24 +529,58 @@ try {
   // Use a same-origin host page for the parent. The plugin's policy blocks nested frames.
   await send('Page.navigate', { url: basePage });
   await until(() => evaluate('location.pathname === "/healthz" && document.readyState === "complete"'));
+  await emulateTheme('light');
   await evaluate(`(() => {
+    const styles = document.createElement('style');
+    styles.textContent = ${JSON.stringify(panelThemeStyles)};
+    document.head.append(styles);
     const frame = document.createElement('iframe');
     frame.id = 'theme-fixture';
-    document.documentElement.dataset.theme = 'dark';
     frame.src = ${JSON.stringify(pluginURL)};
-    frame.hidden = true;
+    frame.width = '640';
+    frame.height = '460';
     document.body.append(frame);
   })()`);
-  const frameTheme = () => evaluate('document.querySelector("#theme-fixture").contentDocument?.documentElement?.dataset.theme');
-  await until(async () => await frameTheme() === 'dark');
+  await checkColors(legacyColors, frameColors);
+  await checkFrameHover('rgb(127, 122, 116)');
+  assert.deepEqual(await evaluate(`(() => {
+    const doc = document.querySelector('#theme-fixture').contentDocument;
+    const view = doc.defaultView;
+    const card = view.getComputedStyle(doc.querySelector('.login-heading .brand-icon'));
+    const status = doc.getElementById('login-status');
+    status.classList.add('error');
+    const error = view.getComputedStyle(status);
+    return [card.backgroundColor, card.borderTopColor, view.getComputedStyle(doc.documentElement).color,
+      error.backgroundColor, error.color];
+  })()`), ['rgb(240, 238, 232)', 'rgb(227, 225, 219)', 'rgb(45, 42, 38)', 'rgba(198, 87, 70, 0.14)', 'rgb(138, 58, 48)']);
   await evaluate('document.documentElement.dataset.theme = "white"');
-  await until(async () => await frameTheme() === 'white');
-  assert.equal(await evaluate(`(() => {
-    const frame = document.querySelector('#theme-fixture');
-    return frame.contentWindow.getComputedStyle(frame.contentDocument.documentElement).backgroundColor;
-  })()`), 'rgb(255, 255, 255)');
-  await evaluate('document.documentElement.removeAttribute("data-theme")');
-  await until(async () => await frameTheme() === 'light');
+  const whiteColors = { theme: 'white', page: 'rgb(255, 255, 255)', button: 'rgb(36, 69, 99)' };
+  await checkColors(whiteColors, frameColors);
+  await checkFrameHover('rgb(21, 80, 127)');
+  await evaluate('document.documentElement.dataset.theme = "dark"');
+  await checkColors({ theme: 'dark', page: 'rgb(24, 26, 30)', button: 'rgb(34, 99, 148)' }, frameColors);
+  await checkFrameHover('rgb(43, 117, 169)');
+  await evaluate(`(() => {
+    const root = document.documentElement;
+    for (const [name, value] of Object.entries({
+      '--bg-secondary': 'url(/not-a-color)', '--primary-solid': 'currentColor',
+      '--primary-color': '12px', '--primary-solid-hover': 'var(--unknown)', '--primary-hover': 'inherit',
+    })) root.style.setProperty(name, value);
+    root.removeAttribute('data-theme');
+  })()`);
+  await checkColors(lightColors, frameColors);
+  await checkFrameHover('rgb(21, 80, 127)');
+
+  // A reopened frame reads the new palette even if the selected theme is unchanged.
+  await evaluate(`(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--bg-secondary', '#e8e4d8');
+    root.style.setProperty('--primary-solid', '#0e3f66');
+    const frame = document.getElementById('theme-fixture');
+    frame.replaceWith(frame.cloneNode());
+  })()`);
+  await checkColors({ ...lightColors, page: 'rgb(232, 228, 216)' }, frameColors);
+  console.log('Chromium: same-origin live palette, legacy colors, button hover, invalid values and reopen passed');
   const { host, origin } = new URL(pluginURL);
   const remembered = { apiBase: origin, managementKey: fixtureKey, rememberPassword: true };
   async function openPluginWithRecord(raw, loggedIn = true) {
@@ -551,6 +657,34 @@ try {
   if (process.argv[3]) {
     const accessOrigin = new URL(process.argv[3]);
     const protectedURL = new URL(pluginPath, accessOrigin).href;
+    const parentURL = new URL('/healthz', accessOrigin).href;
+    await send('Page.navigate', { url: parentURL });
+    await until(() => evaluate(`location.href === ${JSON.stringify(parentURL)} && document.readyState === 'complete'`));
+    await emulateTheme('light');
+    await evaluate(`(() => {
+      const root = document.documentElement;
+      root.dataset.theme = 'white';
+      root.style.setProperty('--bg-secondary', 'magenta');
+      root.style.setProperty('--primary-solid', 'magenta');
+      const frame = document.createElement('iframe');
+      frame.src = ${JSON.stringify(pluginURL)};
+      document.body.append(frame);
+    })()`);
+    const frameId = await until(async () => {
+      const { frameTree } = await send('Page.getFrameTree', {});
+      return frameTree.childFrames?.find(child => child.frame.url.startsWith(pluginURL))?.frame.id;
+    });
+    assert(await evaluate('document.querySelector("iframe").contentDocument === null'));
+    const { executionContextId } = await send('Page.createIsolatedWorld', { frameId });
+    const crossOriginColors = () => evaluate(colorsIn('document'), executionContextId);
+    await checkColors(lightColors, crossOriginColors);
+    await emulateTheme('dark');
+    await checkColors(darkColors, crossOriginColors);
+    await emulateTheme('light');
+    await checkColors(lightColors, crossOriginColors);
+    assert(await evaluate('!document.getElementById("login-fields").hidden && document.getElementById("workspace").hidden', executionContextId));
+    console.log('Chromium: cross-origin frame used browser light/dark preference and required manual login');
+
     await send('Page.navigate', { url: protectedURL });
     await until(() => evaluate(`location.href === ${JSON.stringify(protectedURL + '#/overview')} && document.readyState === 'complete'`));
     await evaluate(manualLogin);
@@ -572,7 +706,6 @@ try {
       localStorage.setItem('cli-proxy-auth', ${JSON.stringify(record)});
       localStorage.setItem('isLoggedIn', 'true');
     })()`);
-    const parentURL = new URL('/healthz', accessOrigin).href;
     await send('Page.navigate', { url: parentURL });
     await until(() => evaluate(`location.href === ${JSON.stringify(parentURL)} && document.readyState === 'complete'`));
     await evaluate(`(() => {
