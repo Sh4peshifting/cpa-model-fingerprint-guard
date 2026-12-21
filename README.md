@@ -138,7 +138,9 @@ plugins:
 
 各平台的资产名为 `model-fingerprint-guard_<version>_<goos>_<goarch>.zip`。每个 ZIP 含一个位于根目录的 `model-fingerprint-guard.so`、`.dylib` 或 `.dll`，并附带许可证和文档。统一的 `checksums.txt` 包含所有 ZIP 的 SHA-256。收录准备材料见 [官方插件源提交说明](docs/plugin-store.md)。
 
-GitHub Actions 每周查询 lm-detector Go SDK 的更新，Dependabot 负责发起只更新该 SDK 的依赖 PR。合并后，下一个发布版本使用更新后的 `go.mod` 和 `go.sum`。CI 会检查 Go SDK 与随包参考库的兼容性。运行时数据更新与 SDK 发版独立。
+每个仓库独立运行 GitHub Actions 的「Release native plugin」。每天 UTC 03:23 定时检查，也可在 `master` 手动勾选 `update_sdk` 运行。该任务通过 Go 查询 `github.com/Ikaleio/dubias/sdk/go@latest`，与当前依赖和已发布标签中的 SDK 比较。仅接受稳定版，不降级。已发布相同版本时跳过构建。参考库运行时更新仍独立进行。
+
+有更新时，工作流准备 `go.mod`、`go.sum` 和补丁号加一的 `VERSION`。同一组候选文件通过双宿主 CI、七个平台构建和安装包校验后，才由 GitHub Actions 机器人快进推送到本仓库 `master`，并在同一流程发布对应提交。需允许 Actions 写入仓库内容和推送该分支。依赖需要连带修改其他模块、测试失败或分支已前进时，请查看运行日志，解决问题后重新运行。若机器人提交成功但未能发版，可重新运行发布流程，已有草稿须先人工核对。
 
 ## 升级、卸载与排查
 

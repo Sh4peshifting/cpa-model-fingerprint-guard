@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-revision=e0472890bea827d15ca883636a77d4c10bbe843b
+revision=103600fbfaab6fc03487810d52a11ab918a3ee0b
 version="${MFG_VERSION:-$(cat VERSION)-dev}"
 target_os="$(go env GOOS)"
 target_arch="$(go env GOARCH)"
@@ -24,7 +24,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 upstream="${MFG_REFERENCE_REPO:-$scratch/upstream}"
 if [[ -z "${MFG_REFERENCE_REPO:-}" ]]; then
   git init -q "$upstream"
-  git -C "$upstream" fetch -q --depth 1 https://github.com/Ikaleio/lm-detector.git "$revision"
+  git -C "$upstream" fetch -q --depth 1 https://github.com/Ikaleio/dubias.git "$revision"
 fi
 mkdir -p internal/fingerprint/reference
 for entry in unified_bank.json shared_detector.bin; do
@@ -36,8 +36,8 @@ from pathlib import Path
 import sys
 
 expected = {
-    "unified_bank.json": "06397f4ed64911abab9f3b05843f5e87fc92057040aa9aa43bc6f16eb242b1aa",
-    "shared_detector.bin": "5ce8f55a6bed741c3ef2c3d9929832df949639d249834aabea168773136fd9e2",
+    "unified_bank.json": "088010abf352b534fbfe208c9fa70e45672cd389f5b41aa8bbd7a1c3a50368bf",
+    "shared_detector.bin": "fcb574e118f6ed1a5d60594284125d9fa9c69ff1dc286b7b94fd7bf162646fd2",
 }
 root = Path(sys.argv[1])
 for name, checksum in expected.items():
