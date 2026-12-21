@@ -36,7 +36,7 @@ from pathlib import Path
 import sys
 
 expected = {
-    "unified_bank.json": "8127ed83d3f881d15990720f36a0ba89bedaf037604fced895665701256698ab",
+    "unified_bank.json": "088010abf352b534fbfe208c9fa70e45672cd389f5b41aa8bbd7a1c3a50368bf",
     "shared_detector.bin": "fcb574e118f6ed1a5d60594284125d9fa9c69ff1dc286b7b94fd7bf162646fd2",
 }
 root = Path(sys.argv[1])
