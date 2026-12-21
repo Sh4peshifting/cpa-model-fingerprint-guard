@@ -282,11 +282,17 @@ try {
     return tabs.length === 6 && tabs[0].offsetTop === tabs[2].offsetTop && tabs[3].offsetTop > tabs[2].offsetTop
       && getComputedStyle(document.getElementById('setting-tab-1'), '::after').height === '2px';
   })()`));
-  await evaluate('scrollTo(0, document.documentElement.scrollHeight)');
-  await until(() => evaluate('scrollY > 100'));
+  // The mobile viewport and the dock's ResizeObserver can change the scroll
+  // range after the first scroll. Measure the final field at the actual end.
+  await until(() => evaluate(`(async () => {
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return scrollY > 100 && scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+  })()`), 'Settings page did not reach the bottom');
   assert.deepEqual(await evaluate(measureDock), beforeScroll, 'Save bar stays fixed while scrolling');
-  assert(await evaluate(`document.querySelector('[name="jitter_seconds"]').getBoundingClientRect().bottom
-    < document.getElementById('settings-actions').getBoundingClientRect().top`));
+  await until(() => evaluate(`document.querySelector('[name="jitter_seconds"]').getBoundingClientRect().bottom
+    < document.getElementById('settings-actions').getBoundingClientRect().top`),
+    'The save bar covers the last settings field');
   await evaluate('document.getElementById("tab-overview").click()');
   assert(await evaluate('document.getElementById("settings-actions").hidden'));
   await evaluate('document.getElementById("tab-settings").click()');
