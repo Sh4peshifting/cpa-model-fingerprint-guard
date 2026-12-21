@@ -271,12 +271,14 @@ try {
   const measureDock = `(() => {
     const dock = document.getElementById('settings-actions');
     const { left, right, top, bottom } = dock.getBoundingClientRect();
+    const form = document.getElementById('settings-form');
+    if (form.style.getPropertyValue('--settings-actions-height') !== dock.offsetHeight + 'px') return null;
     return { top, bottom: innerHeight - bottom, inside: left >= 0 && right <= innerWidth };
   })()`;
   const beforeScroll = await until(async () => {
     const bounds = await evaluate(measureDock);
-    return Math.abs(bounds.bottom - 12) < 1 && bounds.inside && bounds;
-  });
+    return bounds && Math.abs(bounds.bottom - 12) < 1 && bounds.inside && bounds;
+  }, 'Mobile settings padding did not catch up with the save bar height');
   assert(await evaluate(`(() => {
     const tabs = [...document.querySelectorAll('#settings-categories button')];
     return tabs.length === 6 && tabs[0].offsetTop === tabs[2].offsetTop && tabs[3].offsetTop > tabs[2].offsetTop
@@ -287,12 +289,12 @@ try {
   await until(() => evaluate(`(async () => {
     window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
     await new Promise(resolve => requestAnimationFrame(resolve));
-    return scrollY > 100 && scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
-  })()`), 'Settings page did not reach the bottom');
+    const field = document.querySelector('[name="jitter_seconds"]').getBoundingClientRect();
+    const dock = document.getElementById('settings-actions').getBoundingClientRect();
+    return scrollY > 100 && scrollY + innerHeight >= document.documentElement.scrollHeight - 1
+      && field.bottom < dock.top;
+  })()`), 'The last settings field must clear the save bar at the bottom of the page');
   assert.deepEqual(await evaluate(measureDock), beforeScroll, 'Save bar stays fixed while scrolling');
-  await until(() => evaluate(`document.querySelector('[name="jitter_seconds"]').getBoundingClientRect().bottom
-    < document.getElementById('settings-actions').getBoundingClientRect().top`),
-    'The save bar covers the last settings field');
   await evaluate('document.getElementById("tab-overview").click()');
   assert(await evaluate('document.getElementById("settings-actions").hidden'));
   await evaluate('document.getElementById("tab-settings").click()');
