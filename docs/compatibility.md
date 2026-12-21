@@ -6,7 +6,7 @@
 | CLIProxyAPI | v8.1.12，C ABI 1，宿主报价 RPC schema 11 | `1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd` |
 | CLIProxyAPI 管理面板 | v1.29.1，旧主题变量 | `3128b0ba10ae425d243f52e865b96e7e7c518291` |
 | CLIProxyAPI 管理面板 | v1.29.4，新主题变量及内置配色来源 | `69a8e6291f17c81df26d66bdded6dba713702ac1` |
-| lm-detector Go SDK、参考库 | `v0.2.1-0.20261123065740-e0472890bea8` | `e0472890bea827d15ca883636a77d4c10bbe843b` |
+| dubias Go SDK 迁移基线、内嵌参考库 | `sdk/go/v0.4.0` | `103600fbfaab6fc03487810d52a11ab918a3ee0b` |
 
 宿主通过 C ABI 加载共享库。以 `internal/pluginhost/testdata/loader_unix_reload_plugin` 的 Go 示例和 `sdk/pluginabi`、`sdk/pluginapi` 为准。宿主和插件分别构建。
 
@@ -19,7 +19,7 @@
 - 同源嵌入时，插件在打开时和父页面根元素的 `data-theme` 变化时读取指定的颜色变量。主按钮优先用 `--primary-solid` 和 `--primary-solid-hover`，其次用旧版的 `--primary-color` 和 `--primary-hover`。焦点环等强调色使用 `--primary-color`。缺失或无效值逐项回退到当前主题的 v1.29.4 内置配色。面板刷新会重新挂载插件 iframe。直接打开或跨源嵌入时，插件使用浏览器的明暗偏好和内置配色。[v1.29.1 主题源码](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/3128b0ba10ae425d243f52e865b96e7e7c518291/src/styles/themes.scss) · [v1.29.4 主题源码](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/69a8e6291f17c81df26d66bdded6dba713702ac1/src/styles/themes.scss)
 - 插件管理请求携带浏览器已有的同源会话 Cookie，支持使用 Cloudflare Access 保护的同源部署。自动登录和手动登录都由 CLIProxyAPI 验证管理密钥。
 
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.2) · [官方管理面板](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/tree/v1.29.1) · [lm-detector](https://github.com/Ikaleio/lm-detector/tree/e0472890bea827d15ca883636a77d4c10bbe843b)
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.2) · [官方管理面板](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/tree/v1.29.1) · [dubias（原 lm-detector）](https://github.com/Ikaleio/dubias/tree/103600fbfaab6fc03487810d52a11ab918a3ee0b)
 
 ## 原版运行边界
 
@@ -44,4 +44,4 @@
 
 本地 Kimi 模拟上游还验证了三次并行的精确认证调用、管理权限、HTTP 503 冷却与隔离，以及 HTTP 200 SSE 的异常归属。v8.1.12 的 Kimi 执行器可先发出隐去业务内容的 HTTP 502 用量事件，客户流仍携带原来的 `server_is_overloaded`。集成用例检查两种事件形式均归属实际认证。
 
-lm-detector 该提交中的既有 conformance fixture 对应 2026 年 11 月 17 日的旧参考数据，本次固定参考库构建于 2026 年 11 月 23 日。用上游 TypeScript 生成器在临时副本中按固定参考库重建 fixture 后，原版 Go SDK 通过 13 个分析、11 个解析、49 个请求和 13 个流式用例。
+dubias 从 v0.2.2 起改用 `github.com/Ikaleio/dubias/sdk/go`。实际 SDK 版本以本次发布的 `go.mod` 为准。内嵌参考库独立固定在上表提交，构建时间为 2026-12-18T17:45:14.810Z。SDK 升级必须通过这份数据的加载和评分测试。

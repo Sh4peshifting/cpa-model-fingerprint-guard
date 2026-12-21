@@ -23,7 +23,7 @@ jobs:
       - name: Fetch pinned upstreams
         run: |
           git init -q /tmp/lm-detector
-          git -C /tmp/lm-detector fetch -q --depth 1 https://github.com/Ikaleio/lm-detector.git e0472890bea827d15ca883636a77d4c10bbe843b
+          git -C /tmp/lm-detector fetch -q --depth 1 https://github.com/Ikaleio/dubias.git 103600fbfaab6fc03487810d52a11ab918a3ee0b
           git -C /tmp/lm-detector checkout -q --detach FETCH_HEAD
           git clone --depth 1 --branch v8.1.2 https://github.com/router-for-me/CLIProxyAPI.git /tmp/cliproxyapi-v8.1.2
           test "$(git -C /tmp/cliproxyapi-v8.1.2 rev-parse HEAD)" = 85225381d89915595598ed13766cd79890c03a84

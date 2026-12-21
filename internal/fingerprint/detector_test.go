@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	lmfpd "github.com/Ikaleio/lm-detector/sdk/go"
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/Sh4peshifting/cpa-model-fingerprint-guard/internal/guard"
 )
 
@@ -182,6 +182,13 @@ func TestPartialRankingAndAuditReplies(t *testing.T) {
 	}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A readable bank alone does not prove that the SDK can calibrate it.
+	output := lmfpd.Output{Text: longReply, ExpectedCount: len(numbers)}
+	full, err := d.active.Load().engine.Analyze([]lmfpd.Output{output, output, output}, true)
+	if err != nil || full.Decision != "scored" || full.ProbabilityStatus != "reference_calibrated" ||
+		full.Probability == nil || full.UsedOutputs != 3 || full.Prediction == "" {
+		t.Fatalf("SDK cannot calibrate the pinned reference: %v, %v", full, err)
 	}
 	probe.Expected = d.Models()[0]
 	got := d.Check(t.Context(), probe)

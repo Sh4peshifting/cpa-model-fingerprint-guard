@@ -1,5 +1,5 @@
-github.com/Ikaleio/lm-detector/sdk/go v0.2.1-0.20261123065740-e0472890bea8 h1:+9Ln5feq3dNNLwX5nb5Dq020IhGz+nVtPX/SxcEWiKE=
-github.com/Ikaleio/lm-detector/sdk/go v0.2.1-0.20261123065740-e0472890bea8/go.mod h1:D0K9qKdAasfIkdNhz2bpJYyNdkDy7EOrHvG8aLNo1GA=
+github.com/Ikaleio/dubias/sdk/go v0.4.0 h1:6fjwLxqwMlUX7Oc36adx+Dnr//AhwROOmHhKq6ign14=
+github.com/Ikaleio/dubias/sdk/go v0.4.0/go.mod h1:m0DEuPKAdepmQgFDtigkPYooBVZv/smNX+WZpp9Ekg8=
 github.com/MoeForge/moego v0.1.0-alpha.5 h1:/pFyEhm0GYdOGfwawNjzLx+DoDQVoCI0dLsu8Sbpac8=
 github.com/MoeForge/moego v0.1.0-alpha.5/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

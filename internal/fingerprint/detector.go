@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	lmfpd "github.com/Ikaleio/lm-detector/sdk/go"
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/Sh4peshifting/cpa-model-fingerprint-guard/internal/guard"
 )
 
