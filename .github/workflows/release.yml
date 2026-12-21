@@ -4,7 +4,14 @@ on:
   push:
     branches: ['master']
     tags: ['v*']
+  schedule:
+    - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      update_sdk:
+        description: Check the latest stable dubias SDK and publish an update on master
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,14 +29,19 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       publish: ${{ steps.plan.outputs.publish }}
-      commit: ${{ steps.plan.outputs.commit }}
+      sdk: ${{ steps.plan.outputs.sdk }}
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        if: github.event_name == 'schedule' || inputs.update_sdk
+        with:
+          go-version: ${{ env.GO_VERSION }}
       - name: Resolve release version
         id: plan
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          UPDATE_SDK: ${{ github.event_name == 'schedule' || inputs.update_sdk }}
         run: |
           version="$(cat VERSION)"
           if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -44,8 +56,27 @@ jobs:
             exit 1
           fi
           commit="$(git rev-parse HEAD)"
+          if [[ "$UPDATE_SDK" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/master ]] || { echo 'SDK updates require master' >&2; exit 1; }
+            # A previous run may have pushed the version but failed to publish it.
+            if [[ "$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)" == "$tag" ]]; then
+              git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+              sdk="$(python3 scripts/update_sdk.py)"
+              if [[ -z "$sdk" ]]; then
+                echo "SDK already current in $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+                echo 'publish=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              version="$(cat VERSION)"
+              tag="v$version"
+              echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+              echo "Testing dubias $sdk for $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [[ "$(git log -1 --format=%s)" != 'build(sdk): update dubias to '* ]]; then
+              echo 'Resolve the pending plugin release before updating the SDK.' >&2
+              exit 1
+            fi
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           if state="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1)"; then
             if [[ "$state" == false ]]; then
               echo 'publish=false' >> "$GITHUB_OUTPUT"
@@ -60,15 +91,27 @@ jobs:
           fi
           refs="$(git ls-remote --tags origin "refs/tags/$tag^{}" "refs/tags/$tag")"
           target="$(awk 'NR == 1 { first = $1 } /\^\{\}$/ { peeled = $1 } END { print (peeled ? peeled : first) }' <<< "$refs")"
-          if [[ -n "$target" && "$target" != "$commit" ]]; then
+          if [[ -n "$target" && ( -n "${sdk:-}" || "$target" != "$commit" ) ]]; then
             echo "Tag $tag points to a different commit" >&2
             exit 1
           fi
           echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.sdk && steps.plan.outputs.publish == 'true'
+        with:
+          name: sdk
+          path: |
+            VERSION
+            go.mod
+            go.sum
+          if-no-files-found: error
 
   verify:
     needs: plan
+    if: ${{ (github.event_name != 'schedule' && !inputs.update_sdk) || needs.plan.outputs.publish == 'true' }}
     uses: ./.github/workflows/ci.yml
+    with:
+      sdk_candidate: ${{ needs.plan.outputs.sdk != '' }}
 
   build:
     needs: [plan, verify]
@@ -87,6 +130,12 @@ jobs:
           - { target: freebsd-amd64, runner: ubuntu-latest }
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.sdk
+        with:
+          name: sdk
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -169,11 +218,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.sdk
         with:
+          name: sdk
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-*'
           path: release
           merge-multiple: true
       - name: Verify asset set and generate checksums
@@ -189,8 +245,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
-          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          SDK: ${{ needs.plan.outputs.sdk }}
         run: |
+          if [[ -n "$SDK" ]]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -- VERSION go.mod go.sum
+            git diff --cached --check
+            git commit -m "build(sdk): update dubias to $SDK and release v$VERSION"
+            gh auth setup-git
+            git push origin HEAD:refs/heads/master
+          fi
           tag="v$VERSION"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_COMMIT" \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
             --title "$tag" --generate-notes --latest release/*.zip release/checksums.txt

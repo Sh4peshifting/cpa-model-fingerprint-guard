@@ -5,6 +5,10 @@ on:
     branches-ignore: [master]
   pull_request:
   workflow_call:
+    inputs:
+      sdk_candidate:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,6 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: inputs.sdk_candidate
+        with:
+          name: sdk
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.11'
@@ -34,6 +44,8 @@ jobs:
           MFG_TEST_REFERENCE: /tmp/lm-detector/data
         run: |
           test -z "$(gofmt -l cmd internal tests)"
+          python3 -m unittest discover -s scripts
+          go mod tidy -diff
           go test ./...
           go vet ./...
           go test -race ./...
